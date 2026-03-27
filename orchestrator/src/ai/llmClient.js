@@ -1,62 +1,66 @@
-const { buildPrompt }    = require('./promptBuilder');
-const actionEngine       = require('../recovery/actionEngine');
-const ws                 = require('../api/websocket');
+import { GoogleGenerativeAI } from '@google/generative-ai';
 
-async function analyzeIncident(incident) {
-  incident.status = 'ANALYZING';
-  ws.broadcast('incident_update', incident);
+const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+const MODEL = process.env.AI_MODEL || 'gemini-2.0-flash';
 
-  let analysis;
+let genAI = null;
+
+function getClient() {
+  if (!API_KEY) {
+    throw new Error('Missing GEMINI_API_KEY (or GOOGLE_API_KEY) in environment');
+  }
+
+  if (!genAI) {
+    genAI = new GoogleGenerativeAI(API_KEY);
+  }
+
+  return genAI;
+}
+
+/**
+ * Call Gemini API with incident data
+ * @param {string} prompt - The complete prompt
+ * @param {number} maxTokens - Max tokens for response (default: 1000)
+ */
+export async function callLLM(prompt, maxTokens = 1000) {
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method:  'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      'claude-haiku-4-5-20251001',
-        max_tokens: 600,
-        messages:   [{ role: 'user', content: buildPrompt(incident) }],
-      }),
+    console.log(`🤖 Calling Gemini (${MODEL})...`);
+
+    const client = getClient();
+    const model = client.getGenerativeModel({
+      model: MODEL,
+      generationConfig: {
+        maxOutputTokens: maxTokens,
+        temperature: 0.2
+      }
     });
 
-    const data = await res.json();
-    const raw  = data.content[0].text;
-    analysis   = JSON.parse(raw.replace(/```json|```/g, '').trim());
+    const result = await model.generateContent(prompt);
+    const response = await result.response;
+    const text = response.text();
 
-  } catch (err) {
-    console.warn('[AI] LLM call failed, using rule-based fallback:', err.message);
-    analysis = fallback(incident);
+    if (!text || !text.trim()) {
+      throw new Error('No text content in Gemini response');
+    }
+
+    console.log('✅ Gemini response received');
+    return text;
+  } catch (error) {
+    console.error('❌ Gemini API error:', error.message);
+    throw error;
   }
-
-  incident.aiAnalysis = analysis;
-  incident.status     = 'AWAITING_RECOVERY';
-  ws.broadcast('ai_analysis', { incidentId: incident.id, analysis });
-
-  // AUTO mode: apply immediately if confidence is HIGH
-  if ((process.env.HEALING_MODE || 'SUGGEST') === 'AUTO' && analysis.confidence === 'HIGH') {
-    await actionEngine.executeAction(incident, analysis);
-  }
-  // SUGGEST mode: frontend shows "Apply Fix" button — user triggers executeAction via REST
 }
 
-function fallback(incident) {
-  const map = {
-    CRASH:           { recommendedAction: 'RESTART',      confidence: 'HIGH' },
-    HIGH_LATENCY:    { recommendedAction: 'SCALE_UP',     confidence: 'MEDIUM' },
-    HIGH_ERROR_RATE: { recommendedAction: 'ROLLBACK',     confidence: 'MEDIUM' },
-    CPU_SPIKE:       { recommendedAction: 'SCALE_UP',     confidence: 'HIGH' },
-    MEMORY_PRESSURE: { recommendedAction: 'RESTART',      confidence: 'HIGH' },
-  };
-  const rec = map[incident.failureType] || { recommendedAction: 'ALERT_ONLY', confidence: 'LOW' };
-  return {
-    ...rec,
-    rootCause:     `Rule-based diagnosis: ${incident.detail}`,
-    actionReason:  'LLM unavailable — applied rule-based fallback.',
-    humanSummary:  `${incident.failureType} on ${incident.serviceName}. Suggested: ${rec.recommendedAction}.`,
-  };
+/**
+ * Test API connection
+ */
+export async function testAIConnection() {
+  try {
+    const response = await callLLM('Hello! Please respond with just "OK"', 10);
+    console.log('Gemini connection test:', response);
+    return true;
+  } catch (error) {
+    console.error('Gemini connection test failed:', error.message);
+    return false;
+  }
 }
-
-module.exports = { analyzeIncident };

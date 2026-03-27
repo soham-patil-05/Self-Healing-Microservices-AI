@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:18-alpine
 
 WORKDIR /app
 
@@ -10,7 +10,9 @@ COPY . .
 ENV CHAOS_MODE=NONE
 ENV PORT=3004
 ENV SERVICE_NAME=notification-service
+ENV KAFKA_BROKER=kafka:9092
+ENV KAFKA_TOPIC=service-logs
 
 EXPOSE 3004
 
-CMD ["node", "index.js"]
+CMD ["npm", "start"]

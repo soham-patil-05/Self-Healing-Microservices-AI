@@ -1,20 +1,62 @@
-require('dotenv').config({ path: require('path').resolve(__dirname, '../../.env') });
+import express from 'express';
+import dotenv from 'dotenv';
+import { WebSocketServer } from 'ws';
+import http from 'http';
 
-const { collectOnce } = require('./monitor/metricsCollector');
-const { evaluate }    = require('./detector/anomalyDetector');
-const { startServer } = require('./api/routes');
+dotenv.config();
 
-const POLL_INTERVAL = parseInt(process.env.POLL_INTERVAL_MS) || 5000;
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server });
 
-async function poll() {
-  const batch = await collectOnce();
-  await evaluate(batch);
-}
+app.use(express.json());
 
-// Start polling loop
-setInterval(poll, POLL_INTERVAL);
-poll(); // immediate first run
+// Import modules (we'll create these next)
+import { startMonitoring } from './monitor/metricsCollector.js';
+import { startLogCollection } from './monitor/logCollector.js';
+import { getServiceLogs } from './monitor/logCollector.js';
+import { getAllIncidents } from './detector/anomalyDetector.js';
+import apiRoutes from './api/routes.js';
 
-// Start HTTP + WebSocket server
-startServer(4000);
-console.log('[Orchestrator] Running on http://localhost:4000');
+// WebSocket connection handling
+wss.on('connection', (ws) => {
+  console.log('Frontend client connected');
+
+  ws.on('close', () => {
+    console.log('Frontend client disconnected');
+  });
+});
+
+// API routes
+app.use('/api', apiRoutes);
+
+// Health check
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy', timestamp: new Date() });
+});
+
+app.get('/api/debug/store', (req, res) => {
+  res.json(store.services);
+});
+
+app.get('/api/debug/logs/:service', (req, res) => {
+  const logs = getServiceLogs(req.params.service, 20);
+  res.json(logs);
+});
+
+app.get('/api/incidents', (req, res) => {
+  res.json(Array.from(store.incidents.values()));
+});
+
+const PORT = process.env.PORT || 4000;
+server.listen(PORT, () => {
+  console.log(`🚀 Orchestrator running on http://localhost:${PORT}`);
+  console.log(`📡 WebSocket server ready on ws://localhost:${PORT}/ws`);
+
+  // Start monitoring (uncomment when modules ready)
+  startMonitoring();
+  startLogCollection();
+});
+
+// Export wss for other modules to broadcast updates
+export { wss };

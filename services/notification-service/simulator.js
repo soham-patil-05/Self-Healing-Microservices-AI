@@ -1,74 +1,63 @@
-const logBuffer = [];
+// Chaos modes supported by this simulator:
+// NONE, CRASH, HIGH_LATENCY, HIGH_ERROR_RATE, CPU_SPIKE, MEMORY_SPIKE
 
-function log(level, msg) {
-  const line = `[${new Date().toISOString()}] [${level}] [${process.env.SERVICE_NAME}] ${msg}`;
-  logBuffer.push(line);
-  if (logBuffer.length > 100) logBuffer.shift();
-  console.log(line);
+function getChaosMode() {
+  return String(process.env.CHAOS_MODE || 'NONE').toUpperCase();
 }
 
-const state = {
-  status:        'HEALTHY',
-  responseDelay: 50,
-  cpuPercent:    10,
-  memoryPercent: 30,
-  shouldError:   false,
-};
+function randomInt(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
 
-const modes = {
-  NONE: () => {
-    Object.assign(state, {
-      status: 'HEALTHY', responseDelay: 50,
-      cpuPercent: 10, memoryPercent: 30, shouldError: false,
-    });
-    log('INFO', 'Service running normally.');
-  },
-  CRASH: () => {
-    Object.assign(state, {
-      status: 'CRASHED', responseDelay: 0,
-      cpuPercent: 0, memoryPercent: 0, shouldError: true,
-    });
-    log('FATAL', 'Service has crashed. All requests will fail.');
-  },
-  HIGH_LATENCY: () => {
-    Object.assign(state, {
-      status: 'DEGRADED', responseDelay: 4500,
-      cpuPercent: 40, memoryPercent: 45, shouldError: false,
-    });
-    log('WARN', 'High latency mode active. Responses delayed by 4.5s.');
-  },
-  HIGH_ERROR_RATE: () => {
-    Object.assign(state, {
-      status: 'DEGRADED', responseDelay: 150,
-      cpuPercent: 28, memoryPercent: 38, shouldError: Math.random() < 0.5,
-    });
-    log('ERROR', 'High error rate detected. ~50% of requests failing.');
-  },
-  CPU_SPIKE: () => {
-    Object.assign(state, {
-      status: 'DEGRADED', responseDelay: 300,
-      cpuPercent: 94, memoryPercent: 50, shouldError: false,
-    });
-    log('WARN', 'CPU spike — usage at 94%.');
-  },
-  MEMORY_LEAK: () => {
-    state.memoryPercent = Math.min(state.memoryPercent + 3, 98);
-    state.status        = state.memoryPercent > 85 ? 'DEGRADED' : 'HEALTHY';
-    log('WARN', `Memory usage climbing: ${state.memoryPercent}%`);
-  },
-};
-
-let memoryLeakInterval = null;
-
-function applyMode(mode = 'NONE') {
-  if (memoryLeakInterval) { clearInterval(memoryLeakInterval); memoryLeakInterval = null; }
-  (modes[mode] || modes.NONE)();
-  if (mode === 'MEMORY_LEAK') {
-    memoryLeakInterval = setInterval(() => modes.MEMORY_LEAK(), 8000);
+function shouldFailRequest(mode = getChaosMode(), errorRate = 0.35) {
+  const currentMode = String(mode).toUpperCase();
+  if (currentMode !== 'HIGH_ERROR_RATE') {
+    return false;
   }
+
+  const effectiveRate = Number.isFinite(errorRate) ? errorRate : 0.35;
+  return Math.random() < effectiveRate;
 }
 
-const getState  = () => ({ ...state });
-const getLogs   = (n = 30) => logBuffer.slice(-n);
+function getInjectedLatency(mode = getChaosMode()) {
+  const currentMode = String(mode).toUpperCase();
+  if (currentMode === 'HIGH_LATENCY') {
+    return randomInt(2000, 3000);
+  }
+  return 0;
+}
 
-module.exports = { applyMode, getState, getLogs };
+function getInjectedMetrics(mode = getChaosMode()) {
+  const currentMode = String(mode).toUpperCase();
+
+  if (currentMode === 'CPU_SPIKE') {
+    return {
+      cpuPercent: randomInt(90, 95),
+      memoryPercent: randomInt(42, 68)
+    };
+  }
+
+  if (currentMode === 'MEMORY_SPIKE') {
+    return {
+      cpuPercent: randomInt(20, 45),
+      memoryPercent: randomInt(92, 98)
+    };
+  }
+
+  return {
+    cpuPercent: randomInt(20, 55),
+    memoryPercent: randomInt(35, 70)
+  };
+}
+
+function simulateCrash(mode = getChaosMode()) {
+  return String(mode).toUpperCase() === 'CRASH';
+}
+
+module.exports = {
+  getChaosMode,
+  shouldFailRequest,
+  getInjectedLatency,
+  getInjectedMetrics,
+  simulateCrash
+};

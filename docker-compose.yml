@@ -1,67 +1,111 @@
-version: "3.9"
-
-# Internal network so containers can talk to each other if needed
-networks:
-  healing-net:
-    driver: bridge
-
 services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    volumes:
+      - zookeeper-data:/var/lib/zookeeper/data
+    networks:
+      - healing-net
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    networks:
+      - healing-net
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server=localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   payment-service:
     build: ./services/payment-service
     container_name: payment-service
-    networks:
-      - healing-net
     ports:
       - "3001:3001"
     environment:
-      - SERVICE_NAME=payment-service
-      - PORT=3001
-      - CHAOS_MODE=NONE
-    labels:
-      - "self-healing.monitor=true"
+      CHAOS_MODE: ${PAYMENT_CHAOS_MODE:-NONE}
+      KAFKA_BROKER: kafka:29092
+      KAFKA_TOPIC: service-logs
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - healing-net
+    restart: unless-stopped
 
   auth-service:
     build: ./services/auth-service
     container_name: auth-service
-    networks:
-      - healing-net
     ports:
       - "3002:3002"
     environment:
-      - SERVICE_NAME=auth-service
-      - PORT=3002
-      - CHAOS_MODE=NONE
-    labels:
-      - "self-healing.monitor=true"
+      CHAOS_MODE: ${AUTH_CHAOS_MODE:-NONE}
+      KAFKA_BROKER: kafka:29092
+      KAFKA_TOPIC: service-logs
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - healing-net
+    restart: unless-stopped
 
   inventory-service:
     build: ./services/inventory-service
     container_name: inventory-service
-    networks:
-      - healing-net
     ports:
       - "3003:3003"
     environment:
-      - SERVICE_NAME=inventory-service
-      - PORT=3003
-      - CHAOS_MODE=NONE
-    labels:
-      - "self-healing.monitor=true"
+      CHAOS_MODE: ${INVENTORY_CHAOS_MODE:-NONE}
+      KAFKA_BROKER: kafka:29092
+      KAFKA_TOPIC: service-logs
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - healing-net
+    restart: unless-stopped
 
   notification-service:
     build: ./services/notification-service
     container_name: notification-service
-    networks:
-      - healing-net
     ports:
       - "3004:3004"
     environment:
-      - SERVICE_NAME=notification-service
-      - PORT=3004
-      - CHAOS_MODE=NONE
-    labels:
-      - "self-healing.monitor=true"
+      CHAOS_MODE: ${NOTIFICATION_CHAOS_MODE:-NONE}
+      KAFKA_BROKER: kafka:29092
+      KAFKA_TOPIC: service-logs
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - healing-net
+    restart: unless-stopped
 
-# NOTE: orchestrator and frontend are NOT here.
-# They run natively on the host with `node` and `npm run dev`.
+networks:
+  healing-net:
+    driver: bridge
+
+volumes:
+  kafka-data: {}
+  zookeeper-data: {}

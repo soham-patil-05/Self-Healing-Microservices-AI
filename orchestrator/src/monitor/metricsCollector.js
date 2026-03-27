@@ -1,47 +1,168 @@
-const store = require('../store');
+import axios from 'axios';
+import { store, broadcastUpdate } from '../store.js';
+import { wss } from '../index.js';
+import { listServiceContainers, getContainerStats } from './dockerClient.js';
+import { detectAnomalies } from '../detector/anomalyDetector.js';
 
-// Service registry — orchestrator reaches containers via exposed localhost ports
-const SERVICES = [
-  { name: 'payment-service',      url: 'http://localhost:3001' },
-  { name: 'auth-service',         url: 'http://localhost:3002' },
-  { name: 'inventory-service',    url: 'http://localhost:3003' },
-  { name: 'notification-service', url: 'http://localhost:3004' },
-];
+const POLLING_INTERVAL = parseInt(process.env.POLLING_INTERVAL) || 5000;
 
-async function collectOnce() {
-  const batch = [];
+const SERVICE_PORTS = {
+  'payment-service': 3001,
+  'auth-service': 3002,
+  'inventory-service': 3003,
+  'notification-service': 3004
+};
 
-  for (const svc of SERVICES) {
-    try {
-      const controller = new AbortController();
-      const tid = setTimeout(() => controller.abort(), 3000);
-      const res = await fetch(`${svc.url}/metrics`, { signal: controller.signal });
-      clearTimeout(tid);
+/**
+ * Poll a single service's health endpoint
+ */
+async function pollHealth(serviceName, port) {
+  try {
+    const response = await axios.get(`http://localhost:${port}/health`, {
+      timeout: 3000
+    });
 
-      const data = await res.json();
-      batch.push({ ...data, reachable: true });
-    } catch {
-      batch.push({
-        serviceName:   svc.name,
-        status:        'UNREACHABLE',
-        errorRate:     100,
-        responseTime:  9999,
-        cpuPercent:    0,
-        memoryPercent: 0,
-        reachable:     false,
-        timestamp:     new Date().toISOString(),
-      });
+    return {
+      status: 'healthy',
+      data: response.data,
+      timestamp: new Date()
+    };
+  } catch (error) {
+    if (error.code === 'ECONNREFUSED' || error.code === 'ETIMEDOUT') {
+      return {
+        status: 'unhealthy',
+        error: 'Service unreachable',
+        timestamp: new Date()
+      };
     }
-  }
 
-  // Save latest snapshot per service
-  for (const m of batch) {
-    if (!store.metrics[m.serviceName]) store.metrics[m.serviceName] = [];
-    store.metrics[m.serviceName].push(m);
-    if (store.metrics[m.serviceName].length > 60) store.metrics[m.serviceName].shift();
+    // HTTP error (4xx, 5xx)
+    return {
+      status: 'unhealthy',
+      error: error.response?.data?.error || error.message,
+      timestamp: new Date()
+    };
   }
-
-  return batch;
 }
 
-module.exports = { collectOnce, SERVICES };
+/**
+ * Poll a single service's metrics endpoint
+ */
+async function pollMetrics(serviceName, port) {
+  try {
+    const response = await axios.get(`http://localhost:${port}/metrics`, {
+      timeout: 3000
+    });
+
+    return {
+      success: true,
+      metrics: response.data,
+      timestamp: new Date()
+    };
+  } catch (error) {
+    return {
+      success: false,
+      error: error.message,
+      timestamp: new Date()
+    };
+  }
+}
+
+/**
+ * Poll all services
+ */
+async function pollAllServices() {
+  console.log('📊 Polling all services...');
+
+  // Get container info from Docker
+  const containers = await listServiceContainers();
+
+  // Poll each service
+  for (const [serviceName, serviceData] of Object.entries(store.services)) {
+    const port = SERVICE_PORTS[serviceName];
+    if (!port) {
+      continue;
+    }
+
+    // Get health
+    const health = await pollHealth(serviceName, port);
+
+    // Get metrics
+    const metrics = await pollMetrics(serviceName, port);
+
+    // Get container stats
+    const container = containers.find((c) => c.serviceName === serviceName);
+    let containerStats = null;
+    if (container) {
+      containerStats = await getContainerStats(container.name);
+    }
+
+    // Update store
+    store.services[serviceName] = {
+      ...serviceData,
+      status: health.status,
+      lastCheck: health.timestamp,
+      healthData: health.data,
+      metrics: metrics.success ? metrics.metrics : null,
+      containerInfo: container || null,
+      containerStats
+    };
+  }
+
+  // Run anomaly detection after metrics/state updates
+  try {
+    detectAnomalies();
+  } catch (error) {
+    console.error('Error running anomaly detection:', error.message);
+  }
+
+  // Broadcast to frontend
+  broadcastUpdate('services-update', store.services);
+  broadcastToFrontend('services-update', store.services);
+}
+
+/**
+ * Broadcast updates to all connected WebSocket clients
+ */
+function broadcastToFrontend(type, data) {
+  if (!wss) {
+    return;
+  }
+
+  const message = JSON.stringify({ type, data, timestamp: new Date() });
+
+  wss.clients.forEach((client) => {
+    if (client.readyState === 1) {
+      // OPEN
+      client.send(message);
+    }
+  });
+}
+
+/**
+ * Start the polling loop
+ */
+export function startMonitoring() {
+  console.log(`🚀 Starting metrics collection (interval: ${POLLING_INTERVAL}ms)`);
+
+  // Initial poll
+  pollAllServices();
+
+  // Set up interval
+  const intervalId = setInterval(pollAllServices, POLLING_INTERVAL);
+
+  // Handle graceful shutdown
+  process.on('SIGINT', () => {
+    console.log('Stopping metrics collection...');
+    clearInterval(intervalId);
+  });
+
+  return intervalId;
+}
+
+/**
+ * Get current service status (for API endpoints)
+ */
+export function getCurrentStatus() {
+  return store.services;
+}

@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:18-alpine
 
 WORKDIR /app
 
@@ -7,12 +7,12 @@ RUN npm install
 
 COPY . .
 
-# CHAOS_MODE controls the failure type injected into this service
-# Values: NONE | CRASH | HIGH_LATENCY | HIGH_ERROR_RATE | CPU_SPIKE | MEMORY_LEAK
-ENV CHAOS_MODE=NONE
-ENV PORT=3001
 ENV SERVICE_NAME=payment-service
+ENV PORT=3001
+ENV KAFKA_BROKER=kafka:9092
+ENV KAFKA_TOPIC=service-logs
+ENV CHAOS_MODE=NONE
 
 EXPOSE 3001
 
-CMD ["node", "index.js"]
+CMD ["npm", "start"]

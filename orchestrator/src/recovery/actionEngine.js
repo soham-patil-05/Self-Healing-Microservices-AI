@@ -1,45 +1,120 @@
-const store = require('../store');
-const ws    = require('../api/websocket');
+import { store } from '../store.js';
+import { resolveIncident } from '../detector/anomalyDetector.js';
+import restartModule from './actions/restart.js';
+import rollbackModule from './actions/rollback.js';
+import scaleModule from './actions/scale.js';
+import alertOnlyModule from './actions/alertOnly.js';
 
-const handlers = {
-  RESTART:          require('./actions/restart'),
-  ROLLBACK:         require('./actions/rollback'),
-  SCALE_UP:         require('./actions/scale'),
-  ALERT_ONLY:       require('./actions/alertOnly'),
-  INCREASE_TIMEOUT: require('./actions/alertOnly'),
-};
+let recoveryMode = process.env.RECOVERY_MODE || 'SUGGEST';
 
-async function executeAction(incident, aiAnalysis) {
-  incident.status = 'RECOVERING';
-  ws.broadcast('incident_update', incident);
-
-  const handler = handlers[aiAnalysis.recommendedAction] || handlers.ALERT_ONLY;
-  const t0      = Date.now();
-  let result;
-
-  try {
-    result = await handler.execute(incident);
-  } catch (err) {
-    result = { success: false, detail: err.message };
+function getActionHandler(action) {
+  switch (action) {
+    case 'RESTART':
+      return restartModule.restartAction || restartModule.execute;
+    case 'ROLLBACK':
+      return rollbackModule.rollbackAction || rollbackModule.execute;
+    case 'SCALE_UP':
+      return scaleModule.scaleAction || scaleModule.execute;
+    case 'INCREASE_TIMEOUT':
+      return alertOnlyModule.alertOnlyAction || alertOnlyModule.execute;
+    case 'ALERT_ONLY':
+      return alertOnlyModule.alertOnlyAction || alertOnlyModule.execute;
+    default:
+      return null;
   }
-
-  const entry = {
-    incidentId:            incident.id,
-    serviceName:           incident.serviceName,
-    action:                aiAnalysis.recommendedAction,
-    executedAt:            new Date().toISOString(),
-    result:                result.success ? 'SUCCESS' : 'FAILED',
-    resolutionTimeSeconds: Math.round((Date.now() - t0) / 1000),
-    detail:                result.detail,
-    aiRootCause:           aiAnalysis.rootCause,
-    aiConfidence:          aiAnalysis.confidence,
-  };
-
-  incident.status = result.success ? 'RESOLVED' : 'RECOVERY_FAILED';
-  store.recoveries.push(entry);
-  ws.broadcast('recovery', entry);
-
-  return entry;
 }
 
-module.exports = { executeAction };
+/**
+ * Apply recovery action to an incident
+ * @param {string} incidentId - Incident ID
+ * @param {boolean} force - Force execution even in SUGGEST mode
+ */
+export async function applyRecoveryAction(incidentId, force = false) {
+  const incident = store.incidents.get(incidentId);
+  if (!incident) {
+    return { success: false, error: 'Incident not found' };
+  }
+
+  if (!incident.recommendedAction) {
+    return { success: false, error: 'No recommended action' };
+  }
+
+  const { action, confidence } = incident.recommendedAction;
+
+  // Check if we should auto-apply
+  const shouldAutoApply = (recoveryMode === 'AUTO' && confidence === 'HIGH') || force;
+
+  if (!shouldAutoApply && !force) {
+    console.log(`⏸️  SUGGEST mode: Waiting for manual approval for ${incidentId}`);
+    return {
+      success: false,
+      reason: 'SUGGEST_MODE',
+      message: 'Action requires manual approval'
+    };
+  }
+
+  console.log(`🔧 Executing ${action} for ${incidentId}...`);
+  incident.status = 'EXECUTING';
+  incident.appliedAction = {
+    action,
+    executedAt: new Date(),
+    mode: force ? 'MANUAL_OVERRIDE' : recoveryMode
+  };
+  store.incidents.set(incidentId, incident);
+
+  const startedAt = Date.now();
+
+  try {
+    // Route to appropriate action handler
+    const handler = getActionHandler(action);
+    if (!handler) {
+      throw new Error(`Unknown action: ${action}`);
+    }
+
+    const result = await handler(incident);
+
+    // Resolve incident
+    resolveIncident(incidentId, {
+      action,
+      executedAt: new Date(),
+      result: result.success ? 'SUCCESS' : 'FAILED',
+      detail: result.message || result.detail,
+      executionTime: result.executionTime || Date.now() - startedAt
+    });
+
+    return result;
+  } catch (error) {
+    console.error('❌ Action execution failed:', error.message);
+
+    // Resolve as failed
+    resolveIncident(incidentId, {
+      action,
+      executedAt: new Date(),
+      result: 'FAILED',
+      detail: error.message,
+      executionTime: Date.now() - startedAt
+    });
+
+    return { success: false, error: error.message };
+  }
+}
+
+/**
+ * Get recovery mode
+ */
+export function getRecoveryMode() {
+  return recoveryMode;
+}
+
+/**
+ * Set recovery mode (for testing / manual override)
+ */
+export function setRecoveryMode(mode) {
+  if (!['SUGGEST', 'AUTO'].includes(mode)) {
+    throw new Error('Invalid mode. Use SUGGEST or AUTO');
+  }
+
+  recoveryMode = mode;
+  process.env.RECOVERY_MODE = mode;
+  console.log(`Recovery mode set to: ${mode}`);
+}
