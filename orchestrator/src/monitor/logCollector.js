@@ -1,6 +1,9 @@
 import { Kafka } from 'kafkajs';
 import { store } from '../store.js';
 import { wss } from '../index.js';
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 const kafka = new Kafka({
   clientId: 'orchestrator',

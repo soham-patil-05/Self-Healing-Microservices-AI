@@ -1,4 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 const MODEL = process.env.AI_MODEL || 'gemini-2.0-flash';
@@ -31,7 +34,8 @@ export async function callLLM(prompt, maxTokens = 1000) {
       model: MODEL,
       generationConfig: {
         maxOutputTokens: maxTokens,
-        temperature: 0.2
+        temperature: 0.2,
+        responseMimeType: "application/json",
       }
     });
 

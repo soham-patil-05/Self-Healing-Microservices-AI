@@ -1,5 +1,8 @@
 import Docker from 'dockerode';
 import { store } from '../store.js';
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 // Initialize Docker client (connects to Unix socket)
 const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || '/var/run/docker.sock' });

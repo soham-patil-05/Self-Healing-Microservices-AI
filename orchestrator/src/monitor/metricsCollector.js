@@ -3,6 +3,9 @@ import { store, broadcastUpdate } from '../store.js';
 import { wss } from '../index.js';
 import { listServiceContainers, getContainerStats } from './dockerClient.js';
 import { detectAnomalies } from '../detector/anomalyDetector.js';
+import dotenv from 'dotenv';
+
+dotenv.config();
 
 const POLLING_INTERVAL = parseInt(process.env.POLLING_INTERVAL) || 5000;
 
