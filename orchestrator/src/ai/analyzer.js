@@ -1,105 +1,95 @@
 import { callLLM } from './llmClient.js';
 import { buildAnalysisPrompt } from './promptBuilder.js';
 import { parseAIResponse, createFallbackResponse } from './responseParser.js';
-import { store } from '../store.js';
-import { wss } from '../index.js';
+import { store, pushEvent } from '../store.js';
+import { broadcastDashboardSnapshot } from '../api/websocket.js';
 
-/**
- * Analyze an incident with AI
- * @param {string} incidentId - Incident ID
- */
+async function maybeAutoApplyRecovery(incidentId) {
+  const incident = store.incidents.get(incidentId);
+  if (!incident?.recommendedAction) {
+    return;
+  }
+
+  if (store.recoveryMode !== 'AUTO' || incident.recommendedAction.confidence !== 'HIGH') {
+    return;
+  }
+
+  const { applyRecoveryAction } = await import('../recovery/actionEngine.js');
+  await applyRecoveryAction(incidentId);
+}
+
 export async function analyzeIncident(incidentId) {
   const incident = store.incidents.get(incidentId);
   if (!incident) {
-    console.error(`Incident ${incidentId} not found`);
     return null;
   }
 
-  console.log(`🤖 Starting AI analysis for ${incidentId}...`);
   incident.status = 'ANALYZING';
   store.incidents.set(incidentId, incident);
+  broadcastDashboardSnapshot('ai-analysis-started');
 
   try {
-    // Build prompt
     const prompt = buildAnalysisPrompt(incident);
-
-    // Call AI
-    const startTime = Date.now();
+    const startedAt = Date.now();
     const response = await callLLM(prompt, 1000);
-    const analysisTime = Date.now() - startTime;
-
-    // Parse response
+    const analysisTime = Date.now() - startedAt;
     const parseResult = parseAIResponse(response);
 
     if (!parseResult.success) {
       throw new Error(`Failed to parse AI response: ${parseResult.error}`);
     }
 
-    // Update incident with AI analysis
     incident.aiAnalysis = {
+      id: `analysis-${incidentId}`,
       ...parseResult.data,
+      prompt,
       analysisTime,
       timestamp: new Date()
     };
-
     incident.recommendedAction = {
       action: parseResult.data.recommendedAction,
       source: 'AI',
       confidence: parseResult.data.confidence,
       reason: parseResult.data.actionReason
     };
-
     incident.status = 'AWAITING_ACTION';
-
-    console.log(`✅ AI analysis complete for ${incidentId}`);
-    console.log(`   Root cause: ${parseResult.data.rootCause}`);
-    console.log(
-      `   Recommended: ${parseResult.data.recommendedAction} (${parseResult.data.confidence})`
-    );
   } catch (error) {
-    console.error(`❌ AI analysis failed for ${incidentId}:`, error.message);
-
-    // Use fallback
     const primaryFailure = incident.failures?.[0]?.type || 'UNKNOWN';
     const fallback = createFallbackResponse(primaryFailure);
 
     incident.aiAnalysis = {
+      id: `analysis-${incidentId}`,
       ...fallback,
+      prompt: incident.aiAnalysis?.prompt || buildAnalysisPrompt(incident),
       analysisTime: 0,
       timestamp: new Date(),
       error: error.message
     };
-
     incident.recommendedAction = {
       action: fallback.recommendedAction,
       source: 'FALLBACK',
       confidence: 'LOW',
       reason: 'AI analysis failed, using rule-based fallback'
     };
-
     incident.status = 'AWAITING_ACTION';
   }
 
-  // Save and broadcast
   store.incidents.set(incidentId, incident);
-  broadcastToFrontend('incident-updated', incident);
+  pushEvent(
+    'AI',
+    `Analysis complete for ${incident.serviceName}: ${incident.recommendedAction.action}`,
+    incident.serviceName,
+    {
+      incidentId,
+      action: incident.recommendedAction.action,
+      confidence: incident.recommendedAction.confidence
+    }
+  );
+  broadcastDashboardSnapshot('ai-analysis-complete');
+
+  maybeAutoApplyRecovery(incidentId).catch((error) => {
+    console.error('Auto recovery failed:', error.message);
+  });
 
   return incident;
-}
-
-/**
- * Broadcast to frontend
- */
-function broadcastToFrontend(type, data) {
-  if (!wss) {
-    return;
-  }
-
-  const message = JSON.stringify({ type, data, timestamp: new Date() });
-
-  wss.clients.forEach((client) => {
-    if (client.readyState === 1) {
-      client.send(message);
-    }
-  });
 }

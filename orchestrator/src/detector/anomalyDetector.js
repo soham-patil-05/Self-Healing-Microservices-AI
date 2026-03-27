@@ -1,4 +1,4 @@
-import { store } from '../store.js';
+import { store, pushEvent } from '../store.js';
 import {
   analyzeMetrics,
   requiresAIAnalysis,
@@ -7,59 +7,50 @@ import {
   getFallbackAction
 } from './ruleEngine.js';
 import { getRecentErrors, getLogContext } from '../monitor/logCollector.js';
-import { wss } from '../index.js';
 import { analyzeIncident } from '../ai/analyzer.js';
+import { broadcastDashboardSnapshot } from '../api/websocket.js';
 
-
-// Track active incidents to prevent duplicates
 const activeIncidents = new Map();
 
-/**
- * Generate unique incident ID
- */
 function generateIncidentId() {
-  return `inc-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 5)}`;
+  return `inc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/**
- * Check if an incident already exists for a service
- */
 function hasActiveIncident(serviceName) {
   return activeIncidents.has(serviceName);
 }
 
-/**
- * Run anomaly detection on all services
- * Called periodically by the monitoring loop
- */
+async function maybeAutoApplyRecovery(incidentId) {
+  const incident = store.incidents.get(incidentId);
+  if (!incident?.recommendedAction) {
+    return;
+  }
+
+  if (store.recoveryMode !== 'AUTO' || incident.recommendedAction.confidence !== 'HIGH') {
+    return;
+  }
+
+  const { applyRecoveryAction } = await import('../recovery/actionEngine.js');
+  await applyRecoveryAction(incidentId);
+}
+
 export function detectAnomalies() {
   for (const [serviceName, serviceData] of Object.entries(store.services)) {
-    // Skip if already has active incident
     if (hasActiveIncident(serviceName)) {
       continue;
     }
 
-    // Analyze metrics
     const failures = analyzeMetrics(serviceName, serviceData.metrics, serviceData.status);
-
-    // If failures detected, create incident
     if (failures.length > 0) {
       createIncident(serviceName, serviceData, failures);
     }
   }
 }
 
-/**
- * Create a new incident
- */
 function createIncident(serviceName, serviceData, failures) {
   const incidentId = generateIncidentId();
   const severity = calculateSeverity(failures);
   const needsAI = requiresAIAnalysis(failures);
-
-  // Gather context
-  const recentErrors = getRecentErrors(serviceName, 5);
-  const logContext = getLogContext(serviceName, new Date(), 30);
 
   const incident = {
     id: incidentId,
@@ -71,22 +62,17 @@ function createIncident(serviceName, serviceData, failures) {
     failureSummary: formatFailureSummary(failures),
     metrics: serviceData.metrics,
     containerInfo: serviceData.containerInfo,
-    recentErrors: recentErrors.slice(0, 10).map((log) => log.message),
-    logContext: logContext.slice(-20),
+    recentErrors: getRecentErrors(serviceName, 5).slice(0, 10).map((log) => log.message),
+    logContext: getLogContext(serviceName, new Date(), 30).slice(-20),
     aiAnalysis: null,
     recommendedAction: null,
     appliedAction: null,
     resolution: null
   };
 
-  // Store incident
   store.incidents.set(incidentId, incident);
   activeIncidents.set(serviceName, incidentId);
 
-  console.log(`🚨 INCIDENT CREATED: ${incidentId} - ${serviceName} - ${severity}`);
-  console.log(`   Failures: ${incident.failureSummary}`);
-
-  // Create alert
   const alert = {
     id: `alert-${Date.now()}`,
     type: 'INCIDENT_CREATED',
@@ -102,23 +88,20 @@ function createIncident(serviceName, serviceData, failures) {
     store.alerts.pop();
   }
 
-  // Broadcast to frontend
-  broadcastToFrontend('incident-created', incident);
-  broadcastToFrontend('alert', alert);
+  pushEvent('DETECTION', incident.failureSummary, serviceName, { incidentId, severity });
 
-  // Trigger AI analysis if needed
   if (needsAI) {
-    // This will be implemented in AI integration phase
-    console.log('   🤖 Triggering AI analysis...');
     incident.status = 'ANALYZING';
+    store.incidents.set(incidentId, incident);
+    pushEvent('AI', `Analyzing ${serviceName} with ${store.aiModel}`, serviceName, { incidentId });
+    broadcastDashboardSnapshot('incident-analyzing');
 
-    // Import and call AI analyzer (we'll implement this next)
-    analyzeIncident(incidentId).catch(err => {
-       console.error('AI analysis error:', err);
-     });    
+    analyzeIncident(incidentId).catch((error) => {
+      console.error('AI analysis error:', error.message);
+    });
   } else {
-    // Use fallback action immediately
     const fallbackAction = getFallbackAction(failures[0].type);
+
     incident.recommendedAction = {
       action: fallbackAction,
       source: 'RULE_ENGINE',
@@ -126,32 +109,36 @@ function createIncident(serviceName, serviceData, failures) {
       reason: `Clear-cut failure type: ${failures[0].type}`
     };
     incident.status = 'AWAITING_ACTION';
-  }
+    store.incidents.set(incidentId, incident);
 
-  store.incidents.set(incidentId, incident);
-  broadcastToFrontend('incident-updated', incident);
+    pushEvent('AI', `Recommended ${fallbackAction} for ${serviceName}`, serviceName, {
+      incidentId,
+      action: fallbackAction,
+      source: 'RULE_ENGINE'
+    });
+    broadcastDashboardSnapshot('incident-awaiting-action');
+
+    maybeAutoApplyRecovery(incidentId).catch((error) => {
+      console.error('Auto recovery failed:', error.message);
+    });
+  }
 
   return incident;
 }
 
-/**
- * Mark incident as resolved
- */
 export function resolveIncident(incidentId, resolution) {
   const incident = store.incidents.get(incidentId);
   if (!incident) {
     return;
   }
 
-  incident.status = 'RESOLVED';
+  incident.status = resolution.result === 'FAILED' ? 'RECOVERY_FAILED' : 'RESOLVED';
   incident.resolvedAt = new Date();
   incident.resolution = resolution;
   incident.resolutionTimeSeconds = Math.floor((incident.resolvedAt - incident.detectedAt) / 1000);
 
-  // Remove from active incidents
   activeIncidents.delete(incident.serviceName);
 
-  // Add to recovery log
   const logEntry = {
     id: `log-${Date.now()}`,
     incidentId,
@@ -162,7 +149,7 @@ export function resolveIncident(incidentId, resolution) {
     resolutionTimeSeconds: incident.resolutionTimeSeconds,
     detail: resolution.detail,
     aiRootCause: incident.aiAnalysis?.rootCause || 'N/A',
-    aiConfidence: incident.aiAnalysis?.confidence || 'N/A'
+    aiConfidence: incident.aiAnalysis?.confidence || incident.recommendedAction?.confidence || 'N/A'
   };
 
   store.recoveryLog.unshift(logEntry);
@@ -170,64 +157,43 @@ export function resolveIncident(incidentId, resolution) {
     store.recoveryLog.pop();
   }
 
-  console.log(
-    `✅ INCIDENT RESOLVED: ${incidentId} - ${resolution.action} - ${resolution.result} (${incident.resolutionTimeSeconds}s)`
-  );
-
-  // Broadcast
-  broadcastToFrontend('incident-resolved', incident);
-  broadcastToFrontend('recovery-log-updated', logEntry);
-
   store.incidents.set(incidentId, incident);
+
+  const eventMessage = resolution.result === 'FAILED'
+    ? `${incident.serviceName} recovery failed: ${resolution.detail}`
+    : `${incident.serviceName} recovered via ${resolution.action}`;
+
+  pushEvent('RECOVERY', eventMessage, incident.serviceName, {
+    incidentId,
+    result: resolution.result,
+    action: resolution.action
+  });
+  broadcastDashboardSnapshot('incident-resolved');
 }
 
-/**
- * Get incident by ID
- */
 export function getIncident(incidentId) {
   return store.incidents.get(incidentId);
 }
 
-/**
- * Get all incidents
- */
 export function getAllIncidents() {
   return Array.from(store.incidents.values());
 }
 
-/**
- * Get active incidents only
- */
 export function getActiveIncidents() {
-  return Array.from(store.incidents.values()).filter((incident) => incident.status !== 'RESOLVED');
+  return Array.from(store.incidents.values()).filter(
+    (incident) => !['RESOLVED', 'RECOVERY_FAILED'].includes(incident.status)
+  );
 }
 
-/**
- * Broadcast to frontend via WebSocket
- */
-function broadcastToFrontend(type, data) {
-  if (!wss) {
-    return;
-  }
-
-  const message = JSON.stringify({ type, data, timestamp: new Date() });
-
-  wss.clients.forEach((client) => {
-    if (client.readyState === 1) {
-      client.send(message);
-    }
-  });
-}
-
-/**
- * Clean up old resolved incidents (run periodically)
- */
 export function cleanupOldIncidents() {
-  const ONE_HOUR = 60 * 60 * 1000;
-  const cutoff = Date.now() - ONE_HOUR;
+  const cutoff = Date.now() - (60 * 60 * 1000);
 
   for (const [id, incident] of store.incidents.entries()) {
-    if (incident.status === 'RESOLVED' && incident.resolvedAt < cutoff) {
+    if (
+      ['RESOLVED', 'RECOVERY_FAILED'].includes(incident.status)
+      && incident.resolvedAt
+      && new Date(incident.resolvedAt).getTime() < cutoff
+    ) {
       store.incidents.delete(id);
     }
   }

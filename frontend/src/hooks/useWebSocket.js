@@ -1,78 +1,73 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-const WS_URL = 'ws://localhost:4000/ws';
 const RECONNECT_DELAY = 3000;
 
-export function useWebSocket() {
-  const [ws, setWs] = useState(null);
+function getWebSocketUrl() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+export function useWebSocket(onMessage) {
   const [connected, setConnected] = useState(false);
-  const [lastMessage, setLastMessage] = useState(null);
+  const handlerRef = useRef(onMessage);
+  const closingRef = useRef(false);
 
-  const reconnectTimerRef = useRef(null);
-  const shouldReconnectRef = useRef(true);
+  useEffect(() => {
+    handlerRef.current = onMessage;
+  }, [onMessage]);
 
-  // Connect to WebSocket
-  const connect = useCallback(() => {
-    try {
-      const socket = new WebSocket(WS_URL);
+  useEffect(() => {
+    let socket = null;
+    let reconnectTimer = null;
+    let connectTimer = null;
+    let closedByApp = false;
+
+    const connect = () => {
+      closingRef.current = false;
+      socket = new WebSocket(getWebSocketUrl());
 
       socket.onopen = () => {
-        console.log('✅ WebSocket connected');
         setConnected(true);
       };
 
       socket.onmessage = (event) => {
         try {
           const message = JSON.parse(event.data);
-          setLastMessage(message);
+          handlerRef.current?.(message);
         } catch (error) {
           console.error('Failed to parse WebSocket message:', error);
         }
       };
 
       socket.onerror = (error) => {
-        console.error('❌ WebSocket error:', error);
-      };
-
-      socket.onclose = () => {
-        console.log('WebSocket disconnected, reconnecting...');
-        setConnected(false);
-
-        // Reconnect after delay
-        if (shouldReconnectRef.current) {
-          reconnectTimerRef.current = setTimeout(connect, RECONNECT_DELAY);
+        if (!closingRef.current) {
+          console.error('WebSocket error:', error);
         }
       };
 
-      setWs(socket);
-    } catch (error) {
-      console.error('Failed to connect to WebSocket:', error);
-      if (shouldReconnectRef.current) {
-        reconnectTimerRef.current = setTimeout(connect, RECONNECT_DELAY);
-      }
-    }
-  }, []);
+      socket.onclose = () => {
+        setConnected(false);
 
-  // Connect on mount
-  useEffect(() => {
-    connect();
+        if (!closedByApp) {
+          reconnectTimer = window.setTimeout(connect, RECONNECT_DELAY);
+        }
+      };
+    };
 
-    // Cleanup on unmount
+    // Delaying the initial connect avoids React Strict Mode's dev-only
+    // mount/unmount cycle from closing the socket before the handshake finishes.
+    connectTimer = window.setTimeout(connect, 0);
+
     return () => {
-      shouldReconnectRef.current = false;
-
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-      }
-
-      if (ws) {
-        ws.close();
+      closedByApp = true;
+      closingRef.current = true;
+      window.clearTimeout(connectTimer);
+      window.clearTimeout(reconnectTimer);
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.close();
       }
     };
-  }, [connect, ws]);
+  }, []);
 
-  return {
-    connected,
-    lastMessage
-  };
+  return { connected };
 }

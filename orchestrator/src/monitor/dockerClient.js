@@ -4,8 +4,19 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-// Initialize Docker client (connects to Unix socket)
-const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || '/var/run/docker.sock' });
+function getDockerSocketPath() {
+  const configuredSocket = process.env.DOCKER_SOCKET;
+
+  if (process.platform === 'win32') {
+    if (!configuredSocket || configuredSocket === '/var/run/docker.sock') {
+      return '//./pipe/docker_engine';
+    }
+  }
+
+  return configuredSocket || '/var/run/docker.sock';
+}
+
+const docker = new Docker({ socketPath: getDockerSocketPath() });
 
 /**
  * List all containers from our docker-compose project

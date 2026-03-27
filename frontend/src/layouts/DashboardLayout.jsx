@@ -19,10 +19,10 @@ const configNav = [
 ];
 
 export default function DashboardLayout() {
-  const { healingMode, setHealingMode, injectFailure, incidents } = useSystem();
+  const { healingMode, setHealingMode, injectFailure, incidents, wsConnected, loading } = useSystem();
   const location = useLocation();
 
-  const activeIncidents = incidents.filter(i => i.status !== 'RESOLVED').length;
+  const activeIncidents = incidents.filter(i => !['RESOLVED', 'RECOVERY_FAILED'].includes(i.status)).length;
 
   const pageTitle = location.pathname === '/dashboard' ? 'Overview'
     : location.pathname.includes('services') ? 'Services'
@@ -132,7 +132,7 @@ export default function DashboardLayout() {
 
           {/* Mode toggle */}
           <div className="flex items-center bg-[#f4f4f5] rounded-[6px] p-0.5">
-            {['SUGGEST', 'AUTO', 'MONITOR'].map(mode => (
+            {['SUGGEST', 'AUTO'].map(mode => (
               <button
                 key={mode}
                 onClick={() => setHealingMode(mode)}
@@ -149,7 +149,9 @@ export default function DashboardLayout() {
 
           {/* Right actions */}
           <div className="flex items-center gap-3">
-            <span className="font-mono text-[12px] text-[#9ca3af]">5s refresh</span>
+            <span className="font-mono text-[12px] text-[#9ca3af]">
+              {loading ? 'Syncing...' : wsConnected ? 'WS live' : 'HTTP sync'}
+            </span>
             <button className="relative w-[30px] h-[30px] flex items-center justify-center border border-[#e5e7eb] rounded-[6px] bg-white cursor-pointer">
               <Bell size={14} className="text-[#9ca3af]" />
               {activeIncidents > 0 && (

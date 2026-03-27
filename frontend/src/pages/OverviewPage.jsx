@@ -1,5 +1,6 @@
 import { motion } from 'motion/react';
 import { Activity, AlertTriangle, Clock, Zap, CheckCircle, XCircle, Brain, ArrowRight } from 'lucide-react';
+import { Link } from 'react-router';
 import { AreaChart, Area, ResponsiveContainer, LineChart, Line, YAxis, XAxis, Tooltip } from 'recharts';
 import { useSystem } from '../context/SystemContext.jsx';
 import TechBrackets from '../components/ui/TechBrackets.jsx';
@@ -13,7 +14,7 @@ export default function OverviewPage() {
   const { services, incidents, recoveries, events, analyses, latencyHistory, SERVICE_NAMES } = useSystem();
 
   const healthyCount = SERVICE_NAMES.filter(n => services[n]?.status === 'HEALTHY').length;
-  const activeIncidents = incidents.filter(i => i.status !== 'RESOLVED').length;
+  const activeIncidents = incidents.filter(i => !['RESOLVED', 'RECOVERY_FAILED'].includes(i.status)).length;
   const avgLatency = Math.round(
     SERVICE_NAMES.reduce((sum, n) => sum + (services[n]?.responseTime || 0), 0) / SERVICE_NAMES.length
   );
@@ -173,6 +174,7 @@ function EventTypeBadge({ type }) {
     DETECTION: 'bg-[#fef2f2] text-[#ef4444] border-[#fecaca]',
     AI: 'bg-[#f0f9ff] text-[#0ea5e9] border-[#bae6fd]',
     RECOVERY: 'bg-[#f0fdf4] text-[#10b981] border-[#bbf7d0]',
+    ALERT: 'bg-[#fff7ed] text-[#f97316] border-[#fdba74]',
   };
   return (
     <span className={`font-mono text-[9px] px-1.5 py-0.5 rounded border shrink-0 ${styles[type] || styles.DETECTION}`}>
@@ -204,9 +206,9 @@ function AIActivityPanel({ analyses }) {
           <AIRow label="Root Cause" value={latest.rootCause} />
           <div className="pt-2 border-t border-[#e5e7eb] flex items-center justify-between">
             <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[#0ea5e9]/10 text-[#0ea5e9]">{latest.recommendedAction}</span>
-            <a href="#" className="font-sans text-[13px] text-[#0ea5e9] no-underline flex items-center gap-1 hover:underline">
+            <Link to="/dashboard/ai-analysis" className="font-sans text-[13px] text-[#0ea5e9] no-underline flex items-center gap-1 hover:underline">
               View Full Report <ArrowRight size={12} />
-            </a>
+            </Link>
           </div>
         </div>
       )}

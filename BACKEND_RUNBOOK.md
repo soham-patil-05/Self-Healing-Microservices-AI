@@ -57,7 +57,7 @@ KAFKA_TOPIC=service-logs
 KAFKA_GROUP_ID=orchestrator-group
 DOCKER_SOCKET=//./pipe/docker_engine
 GEMINI_API_KEY=YOUR_REAL_GEMINI_KEY
-AI_MODEL=gemini-2.0-flash
+AI_MODEL=gemini-2.5-flash
 RECOVERY_MODE=SUGGEST
 POLLING_INTERVAL=5000
 ```

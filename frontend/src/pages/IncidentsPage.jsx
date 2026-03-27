@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { motion } from 'motion/react';
 import { Filter, ArrowRight } from 'lucide-react';
+import { Link } from 'react-router';
 import { useSystem } from '../context/SystemContext.jsx';
 import StatusDot from '../components/ui/StatusDot.jsx';
 import PageTransition from '../components/ui/PageTransition.jsx';
@@ -23,7 +24,7 @@ const STATUS_BADGE = {
 };
 
 export default function IncidentsPage() {
-  const { incidents, recoveries } = useSystem();
+  const { incidents, recoveries, applyFix } = useSystem();
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [serviceFilter, setServiceFilter] = useState('ALL');
 
@@ -132,15 +133,23 @@ export default function IncidentsPage() {
                       {inc.aiAnalysis.recommendedAction}
                     </span>
                   )}
+                  {inc.status === 'AWAITING_RECOVERY' && (
+                    <button
+                      onClick={() => applyFix(inc.id)}
+                      className="font-mono text-[10px] px-2 py-0.5 rounded border border-[#0ea5e9] text-[#0ea5e9] bg-white cursor-pointer hover:bg-[#f0f9ff]"
+                    >
+                      Apply Fix
+                    </button>
+                  )}
                   {recovery && (
                     <span className="font-mono text-[11px] text-[#9ca3af]">
                       Resolved in {recovery.resolutionTimeSeconds}s
                     </span>
                   )}
                 </div>
-                <a href="#" className="font-sans text-[13px] text-[#0ea5e9] no-underline flex items-center gap-1 hover:underline">
+                <Link to="/dashboard/ai-analysis" className="font-sans text-[13px] text-[#0ea5e9] no-underline flex items-center gap-1 hover:underline">
                   View Full Analysis <ArrowRight size={12} />
-                </a>
+                </Link>
               </div>
 
               {/* Pulsing left border for active */}

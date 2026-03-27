@@ -1,11 +1,10 @@
-import { store } from '../store.js';
+import { store, pushEvent } from '../store.js';
 import { resolveIncident } from '../detector/anomalyDetector.js';
+import { broadcastDashboardSnapshot } from '../api/websocket.js';
 import restartModule from './actions/restart.js';
 import rollbackModule from './actions/rollback.js';
 import scaleModule from './actions/scale.js';
 import alertOnlyModule from './actions/alertOnly.js';
-
-let recoveryMode = process.env.RECOVERY_MODE || 'SUGGEST';
 
 function getActionHandler(action) {
   switch (action) {
@@ -24,11 +23,6 @@ function getActionHandler(action) {
   }
 }
 
-/**
- * Apply recovery action to an incident
- * @param {string} incidentId - Incident ID
- * @param {boolean} force - Force execution even in SUGGEST mode
- */
 export async function applyRecoveryAction(incidentId, force = false) {
   const incident = store.incidents.get(incidentId);
   if (!incident) {
@@ -40,12 +34,9 @@ export async function applyRecoveryAction(incidentId, force = false) {
   }
 
   const { action, confidence } = incident.recommendedAction;
+  const shouldAutoApply = (store.recoveryMode === 'AUTO' && confidence === 'HIGH') || force;
 
-  // Check if we should auto-apply
-  const shouldAutoApply = (recoveryMode === 'AUTO' && confidence === 'HIGH') || force;
-
-  if (!shouldAutoApply && !force) {
-    console.log(`⏸️  SUGGEST mode: Waiting for manual approval for ${incidentId}`);
+  if (!shouldAutoApply) {
     return {
       success: false,
       reason: 'SUGGEST_MODE',
@@ -53,19 +44,24 @@ export async function applyRecoveryAction(incidentId, force = false) {
     };
   }
 
-  console.log(`🔧 Executing ${action} for ${incidentId}...`);
   incident.status = 'EXECUTING';
   incident.appliedAction = {
     action,
     executedAt: new Date(),
-    mode: force ? 'MANUAL_OVERRIDE' : recoveryMode
+    mode: force ? 'MANUAL_OVERRIDE' : store.recoveryMode
   };
   store.incidents.set(incidentId, incident);
+
+  pushEvent('RECOVERY', `Executing ${action} on ${incident.serviceName}`, incident.serviceName, {
+    incidentId,
+    action,
+    mode: incident.appliedAction.mode
+  });
+  broadcastDashboardSnapshot('recovery-executing');
 
   const startedAt = Date.now();
 
   try {
-    // Route to appropriate action handler
     const handler = getActionHandler(action);
     if (!handler) {
       throw new Error(`Unknown action: ${action}`);
@@ -73,7 +69,6 @@ export async function applyRecoveryAction(incidentId, force = false) {
 
     const result = await handler(incident);
 
-    // Resolve incident
     resolveIncident(incidentId, {
       action,
       executedAt: new Date(),
@@ -84,9 +79,6 @@ export async function applyRecoveryAction(incidentId, force = false) {
 
     return result;
   } catch (error) {
-    console.error('❌ Action execution failed:', error.message);
-
-    // Resolve as failed
     resolveIncident(incidentId, {
       action,
       executedAt: new Date(),
@@ -99,22 +91,16 @@ export async function applyRecoveryAction(incidentId, force = false) {
   }
 }
 
-/**
- * Get recovery mode
- */
 export function getRecoveryMode() {
-  return recoveryMode;
+  return store.recoveryMode;
 }
 
-/**
- * Set recovery mode (for testing / manual override)
- */
 export function setRecoveryMode(mode) {
   if (!['SUGGEST', 'AUTO'].includes(mode)) {
     throw new Error('Invalid mode. Use SUGGEST or AUTO');
   }
 
-  recoveryMode = mode;
+  store.recoveryMode = mode;
   process.env.RECOVERY_MODE = mode;
-  console.log(`Recovery mode set to: ${mode}`);
+  return store.recoveryMode;
 }
