@@ -3,7 +3,16 @@ import { useEffect, useRef, useState } from 'react';
 const RECONNECT_DELAY = 3000;
 
 function getWebSocketUrl() {
+  if (import.meta.env.VITE_WS_URL) {
+    return import.meta.env.VITE_WS_URL;
+  }
+
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+
+  if (import.meta.env.DEV) {
+    return `${protocol}//${window.location.hostname}:4000/ws`;
+  }
+
   return `${protocol}//${window.location.host}/ws`;
 }
 

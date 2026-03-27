@@ -31,7 +31,7 @@ export async function analyzeIncident(incidentId) {
   try {
     const prompt = buildAnalysisPrompt(incident);
     const startedAt = Date.now();
-    const response = await callLLM(prompt, 1000);
+    const response = await callLLM(prompt, 1200);
     const analysisTime = Date.now() - startedAt;
     const parseResult = parseAIResponse(response);
 

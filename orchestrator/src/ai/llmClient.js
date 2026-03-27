@@ -1,10 +1,37 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { FinishReason, GoogleGenerativeAI, SchemaType } from '@google/generative-ai';
 import dotenv from 'dotenv';
 
 dotenv.config();
 
 const API_KEY = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
 const MODEL = process.env.AI_MODEL || 'gemini-2.0-flash';
+
+const RESPONSE_SCHEMA = {
+  type: SchemaType.OBJECT,
+  required: ['rootCause', 'recommendedAction', 'actionReason', 'confidence', 'humanSummary'],
+  properties: {
+    rootCause: {
+      type: SchemaType.STRING,
+      description: 'Short root cause explanation.'
+    },
+    recommendedAction: {
+      type: SchemaType.STRING,
+      enum: ['RESTART', 'ROLLBACK', 'SCALE_UP', 'INCREASE_TIMEOUT', 'ALERT_ONLY']
+    },
+    actionReason: {
+      type: SchemaType.STRING,
+      description: 'Short reason why the action is appropriate.'
+    },
+    confidence: {
+      type: SchemaType.STRING,
+      enum: ['HIGH', 'MEDIUM', 'LOW']
+    },
+    humanSummary: {
+      type: SchemaType.STRING,
+      description: 'One concise dashboard summary sentence.'
+    }
+  }
+};
 
 let genAI = null;
 
@@ -20,47 +47,75 @@ function getClient() {
   return genAI;
 }
 
-/**
- * Call Gemini API with incident data
- * @param {string} prompt - The complete prompt
- * @param {number} maxTokens - Max tokens for response (default: 1000)
- */
-export async function callLLM(prompt, maxTokens = 1000) {
+async function generateStructuredContent(prompt, maxTokens) {
+  const client = getClient();
+  const model = client.getGenerativeModel({
+    model: MODEL,
+    generationConfig: {
+      maxOutputTokens: maxTokens,
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA
+    }
+  });
+
+  const result = await model.generateContent(prompt);
+  const response = await result.response;
+  const text = response.text();
+  const finishReason = response.candidates?.[0]?.finishReason;
+
+  return {
+    text,
+    finishReason
+  };
+}
+
+export async function callLLM(prompt, maxTokens = 1200) {
   try {
-    console.log(`🤖 Calling Gemini (${MODEL})...`);
+    console.log(`Calling Gemini (${MODEL})...`);
 
-    const client = getClient();
-    const model = client.getGenerativeModel({
-      model: MODEL,
-      generationConfig: {
-        maxOutputTokens: maxTokens,
-        temperature: 0.2,
-        responseMimeType: "application/json",
+    const attempts = [
+      {
+        prompt,
+        maxTokens
+      },
+      {
+        prompt: `${prompt}\n\nIMPORTANT: Keep every string under 160 characters and return compact minified JSON only.`,
+        maxTokens: Math.max(maxTokens * 2, 2000)
       }
-    });
+    ];
 
-    const result = await model.generateContent(prompt);
-    const response = await result.response;
-    const text = response.text();
+    let lastText = '';
+    let lastFinishReason = null;
 
-    if (!text || !text.trim()) {
-      throw new Error('No text content in Gemini response');
+    for (let index = 0; index < attempts.length; index += 1) {
+      const attempt = attempts[index];
+      const { text, finishReason } = await generateStructuredContent(attempt.prompt, attempt.maxTokens);
+      const trimmed = String(text || '').trim();
+
+      lastText = trimmed;
+      lastFinishReason = finishReason;
+
+      const looksComplete = trimmed.startsWith('{') && trimmed.endsWith('}');
+      if (looksComplete && finishReason !== FinishReason.MAX_TOKENS) {
+        console.log('Gemini response received');
+        return trimmed;
+      }
+
+      console.warn(`Gemini returned incomplete JSON (finishReason=${finishReason || 'UNKNOWN'}) on attempt ${index + 1}`);
     }
 
-    console.log('✅ Gemini response received');
-    return text;
+    console.log('Gemini response received');
+    return lastText;
   } catch (error) {
-    console.error('❌ Gemini API error:', error.message);
+    console.error('Gemini API error:', error.message);
     throw error;
   }
 }
 
-/**
- * Test API connection
- */
 export async function testAIConnection() {
   try {
-    const response = await callLLM('Hello! Please respond with just "OK"', 10);
+    const response = await callLLM('Respond with a compact JSON object containing the required fields.', 100);
     console.log('Gemini connection test:', response);
     return true;
   } catch (error) {
