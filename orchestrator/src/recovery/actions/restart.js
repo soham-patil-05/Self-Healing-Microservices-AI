@@ -1,55 +1,51 @@
+import { getChaosRecord } from '../../chaos/controller.js';
 import { restartContainer } from '../../monitor/dockerClient.js';
 
-/**
- * Execute RESTART action
- * Restarts the Docker container for the affected service
- */
 export async function restartAction(incident) {
   const { serviceName } = incident;
   const startTime = Date.now();
 
   try {
-    console.log(`🔄 Restarting ${serviceName}...`);
+    const chaosRecord = getChaosRecord(serviceName);
 
-    // Restart container via Docker API
+    if (chaosRecord.currentMode !== 'NONE' || chaosRecord.pendingMode !== 'NONE') {
+      return {
+        success: true,
+        message: `Restart approved for ${serviceName}; orchestrator will recreate it with NONE chaos mode`,
+        executionTime: Date.now() - startTime,
+        details: {
+          action: 'RESTART',
+          serviceName,
+          chaosMode: chaosRecord.currentMode
+        }
+      };
+    }
+
     const restartResult = await restartContainer(serviceName);
-
     if (!restartResult.success) {
       throw new Error(restartResult.error);
     }
 
-    // Wait for container to stabilize (5 seconds)
     await new Promise((resolve) => setTimeout(resolve, 5000));
-
-    // TODO: Could add health check verification here
-
-    const executionTime = Date.now() - startTime;
-
-    console.log(`✅ ${serviceName} restarted successfully (${executionTime}ms)`);
 
     return {
       success: true,
       message: `Container ${serviceName} restarted successfully`,
-      executionTime,
+      executionTime: Date.now() - startTime,
       details: {
         action: 'RESTART',
-        containerName: serviceName,
-        waitTime: 5000
+        serviceName
       }
     };
   } catch (error) {
-    const executionTime = Date.now() - startTime;
-    console.error(`❌ Restart failed for ${serviceName}:`, error.message);
-
     return {
       success: false,
       message: `Restart failed: ${error.message}`,
-      executionTime,
+      executionTime: Date.now() - startTime,
       error: error.message
     };
   }
 }
 
-// Backward-compatible aliases for mixed import styles.
 export const execute = restartAction;
 export default { restartAction, execute };

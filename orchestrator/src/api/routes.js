@@ -1,11 +1,16 @@
 import express from 'express';
 import axios from 'axios';
-import fs from 'fs/promises';
-import path from 'path';
 import { store, getDashboardSnapshot, getNormalizedIncidents, pushEvent } from '../store.js';
 import { getIncident } from '../detector/anomalyDetector.js';
 import { applyRecoveryAction, getRecoveryMode, setRecoveryMode } from '../recovery/actionEngine.js';
 import { getServiceLogs } from '../monitor/logCollector.js';
+import {
+  CHAOS_MODES,
+  clearChaosForService,
+  injectChaosIntoService,
+  isKnownServiceName,
+  resetAllChaosModes
+} from '../chaos/controller.js';
 import { broadcastDashboardSnapshot } from './websocket.js';
 
 const router = express.Router();
@@ -16,24 +21,6 @@ const SERVICE_PORTS = {
   'inventory-service': 3003,
   'notification-service': 3004
 };
-
-async function updateChaosModes(nextModes) {
-  const envPath = path.join(process.cwd(), '..', '.env');
-  let envContent = await fs.readFile(envPath, 'utf-8');
-
-  for (const [serviceName, mode] of Object.entries(nextModes)) {
-    const envVarName = serviceName.toUpperCase().replace('-SERVICE', '_CHAOS_MODE');
-    const regex = new RegExp(`^${envVarName}=.*$`, 'm');
-
-    if (regex.test(envContent)) {
-      envContent = envContent.replace(regex, `${envVarName}=${mode}`);
-    } else {
-      envContent += `\n${envVarName}=${mode}`;
-    }
-  }
-
-  await fs.writeFile(envPath, envContent.endsWith('\n') ? envContent : `${envContent}\n`, 'utf-8');
-}
 
 async function getLiveServiceLogs(serviceName, limit) {
   const port = SERVICE_PORTS[serviceName];
@@ -80,8 +67,7 @@ router.get('/incidents/:id', (req, res) => {
     return res.status(404).json({ error: 'Incident not found' });
   }
 
-  const normalizedIncident = getNormalizedIncidents().find((item) => item.id === incident.id);
-  return res.json(normalizedIncident);
+  return res.json(getNormalizedIncidents().find((item) => item.id === incident.id));
 });
 
 router.post('/apply-fix/:id', async (req, res) => {
@@ -142,7 +128,6 @@ router.get('/logs/:service', async (req, res) => {
   const level = req.query.level || null;
 
   let logs = getServiceLogs(service, limit, level);
-
   if (logs.length === 0) {
     logs = await getLiveServiceLogs(service, limit);
   }
@@ -164,7 +149,7 @@ router.post('/recovery-mode', async (req, res) => {
   try {
     setRecoveryMode(mode);
 
-     if (mode === 'AUTO') {
+    if (mode === 'AUTO') {
       const pendingIncidentIds = Array.from(store.incidents.values())
         .filter(
           (incident) =>
@@ -198,20 +183,36 @@ router.post('/inject-failure', async (req, res) => {
     return res.status(400).json({ error: 'Missing serviceName or mode' });
   }
 
-  const validModes = ['NONE', 'CRASH', 'HIGH_LATENCY', 'HIGH_ERROR_RATE', 'CPU_SPIKE', 'MEMORY_SPIKE'];
-  if (!validModes.includes(mode)) {
-    return res.status(400).json({ error: 'Invalid mode', validModes });
+  if (!isKnownServiceName(serviceName)) {
+    return res.status(400).json({ error: `Unknown service: ${serviceName}` });
   }
 
+  if (!CHAOS_MODES.includes(mode)) {
+    return res.status(400).json({ error: 'Invalid mode', validModes: CHAOS_MODES });
+  }
+
+  const result = await injectChaosIntoService(serviceName, mode, 'manual');
+  if (!result.success) {
+    return res.status(result.reason === 'SERVICE_LOCKED' ? 409 : 500).json(result);
+  }
+
+  return res.json({
+    success: true,
+    message: `Injected ${result.chaosMode} into ${result.serviceName}`,
+    serviceName: result.serviceName,
+    chaosMode: result.chaosMode
+  });
+});
+
+router.post('/reset-all', async (req, res) => {
   try {
-    await updateChaosModes({ [serviceName]: mode });
-    pushEvent('DETECTION', `Chaos mode set to ${mode} for ${serviceName}`, serviceName, { mode });
-    broadcastDashboardSnapshot('failure-injected');
+    await resetAllChaosModes();
+    pushEvent('RECOVERY', 'Reset all service chaos modes to NONE');
+    broadcastDashboardSnapshot('reset-all');
 
     return res.json({
       success: true,
-      message: `Chaos mode set to ${mode} for ${serviceName}`,
-      note: `Restart the service for changes to take effect: docker compose up -d ${serviceName}`
+      message: 'All services were reconciled back to NONE chaos mode'
     });
   } catch (error) {
     return res.status(500).json({
@@ -221,19 +222,14 @@ router.post('/inject-failure', async (req, res) => {
   }
 });
 
-router.post('/reset-all', async (req, res) => {
-  try {
-    await updateChaosModes(
-      Object.fromEntries(Object.keys(SERVICE_PORTS).map((serviceName) => [serviceName, 'NONE']))
-    );
-    pushEvent('RECOVERY', 'Reset all service chaos modes to NONE');
-    broadcastDashboardSnapshot('reset-all');
+router.post('/resolve-service/:serviceName', async (req, res) => {
+  if (!isKnownServiceName(req.params.serviceName)) {
+    return res.status(400).json({ error: `Unknown service: ${req.params.serviceName}` });
+  }
 
-    return res.json({
-      success: true,
-      message: 'All chaos modes reset to NONE',
-      note: 'Restart the affected services for changes to take effect.'
-    });
+  try {
+    const result = await clearChaosForService(req.params.serviceName, 'manual-resolve');
+    return res.json(result);
   } catch (error) {
     return res.status(500).json({
       success: false,

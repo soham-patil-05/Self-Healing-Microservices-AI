@@ -1,8 +1,10 @@
 // Chaos modes supported by this simulator:
 // NONE, CRASH, HIGH_LATENCY, HIGH_ERROR_RATE, CPU_SPIKE, MEMORY_SPIKE
 
+const STARTUP_CHAOS_MODE = String(process.env.CHAOS_MODE || 'NONE').toUpperCase();
+
 function getChaosMode() {
-  return String(process.env.CHAOS_MODE || 'NONE').toUpperCase();
+  return STARTUP_CHAOS_MODE;
 }
 
 function randomInt(min, max) {

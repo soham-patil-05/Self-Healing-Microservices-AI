@@ -66,6 +66,8 @@ export default function ServicesPage() {
           );
           const isExpanded = expandedRow === name;
           const statusColor = service.status === 'HEALTHY' ? '#10b981' : service.status === 'DEGRADED' ? '#f59e0b' : '#ef4444';
+          const isChaosLocked = Boolean(service.chaosLocked);
+          const canApplyFix = activeIncident?.status === 'AWAITING_RECOVERY';
 
           return (
             <div key={name}>
@@ -81,6 +83,11 @@ export default function ServicesPage() {
                       {service.containerId || service.containerName || 'container pending'}
                     </div>
                   </div>
+                  {service.chaosMode && service.chaosMode !== 'NONE' && (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded-full bg-[#fef2f2] text-[#ef4444]">
+                      {service.chaosMode}
+                    </span>
+                  )}
                   {isExpanded ? <ChevronUp size={12} className="text-[#9ca3af]" /> : <ChevronDown size={12} className="text-[#9ca3af]" />}
                 </div>
 
@@ -100,16 +107,17 @@ export default function ServicesPage() {
                 <div className="flex items-center gap-1" onClick={(event) => event.stopPropagation()}>
                   <button
                     onClick={(event) => handleInject(name, event)}
-                    className="w-[28px] h-[28px] border border-[#e5e7eb] rounded-[6px] flex items-center justify-center bg-white cursor-pointer hover:bg-[#fafafa]"
-                    title="Inject Failure"
+                    disabled={isChaosLocked}
+                    className="w-[28px] h-[28px] border border-[#e5e7eb] rounded-[6px] flex items-center justify-center bg-white cursor-pointer hover:bg-[#fafafa] disabled:opacity-40 disabled:cursor-not-allowed"
+                    title={isChaosLocked ? 'Chaos already active for this service' : 'Inject Failure'}
                   >
                     <Zap size={12} className="text-[#9ca3af]" />
                   </button>
                   <button
                     onClick={(event) => activeIncident && handleApplyFix(activeIncident.id, event)}
-                    disabled={!activeIncident || activeIncident.status !== 'AWAITING_RECOVERY'}
+                    disabled={!canApplyFix}
                     className="w-[28px] h-[28px] border border-[#e5e7eb] rounded-[6px] flex items-center justify-center bg-white cursor-pointer hover:bg-[#fafafa] disabled:opacity-40 disabled:cursor-not-allowed"
-                    title={activeIncident?.status === 'AWAITING_RECOVERY' ? 'Apply Recovery' : 'No recovery pending'}
+                    title={canApplyFix ? 'Apply Recovery' : 'No recovery pending'}
                   >
                     <RotateCcw size={12} className="text-[#9ca3af]" />
                   </button>

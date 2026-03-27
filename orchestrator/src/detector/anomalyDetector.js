@@ -9,6 +9,7 @@ import {
 import { getRecentErrors, getLogContext } from '../monitor/logCollector.js';
 import { analyzeIncident } from '../ai/analyzer.js';
 import { broadcastDashboardSnapshot } from '../api/websocket.js';
+import { registerIncidentForService, releaseIncidentForService } from '../chaos/controller.js';
 
 const activeIncidents = new Map();
 
@@ -72,6 +73,7 @@ function createIncident(serviceName, serviceData, failures) {
 
   store.incidents.set(incidentId, incident);
   activeIncidents.set(serviceName, incidentId);
+  registerIncidentForService(serviceName, incidentId);
 
   const alert = {
     id: `alert-${Date.now()}`,
@@ -138,6 +140,7 @@ export function resolveIncident(incidentId, resolution) {
   incident.resolutionTimeSeconds = Math.floor((incident.resolvedAt - incident.detectedAt) / 1000);
 
   activeIncidents.delete(incident.serviceName);
+  releaseIncidentForService(incident.serviceName, incidentId);
 
   const logEntry = {
     id: `log-${Date.now()}`,

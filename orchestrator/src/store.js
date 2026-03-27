@@ -28,6 +28,23 @@ export const store = {
   alerts: [],
   logBuffer: [],
   events: [],
+  chaosState: new Map(
+    SERVICE_NAMES.map((serviceName) => [
+      serviceName,
+      {
+        serviceName,
+        currentMode: 'NONE',
+        pendingMode: 'NONE',
+        locked: false,
+        transitioning: false,
+        activeIncidentId: null,
+        source: 'initial',
+        lastUpdatedAt: null,
+        lastInjectedAt: null,
+        lastResolvedAt: null
+      }
+    ])
+  ),
   recoveryMode: process.env.RECOVERY_MODE || 'SUGGEST',
   aiModel: process.env.AI_MODEL || 'gemini-2.5-flash'
 };
@@ -76,6 +93,7 @@ export function normalizeService(serviceName, serviceData = {}) {
   const healthData = serviceData.healthData || {};
   const containerInfo = serviceData.containerInfo || {};
   const containerStats = serviceData.containerStats || {};
+  const chaosRecord = store.chaosState.get(serviceName) || {};
   const healthStatus = serviceData.status || 'unknown';
   const reachable = healthStatus === 'healthy';
 
@@ -103,11 +121,16 @@ export function normalizeService(serviceName, serviceData = {}) {
     errorCount: asNumber(metrics.errorCount),
     uptime: asNumber(healthData.uptime),
     reachable,
-    chaosMode: metrics.chaosMode || 'UNKNOWN',
+    chaosMode: chaosRecord.pendingMode && chaosRecord.pendingMode !== 'NONE'
+      ? chaosRecord.pendingMode
+      : chaosRecord.currentMode || metrics.chaosMode || 'NONE',
+    chaosLocked: Boolean(chaosRecord.locked || chaosRecord.transitioning),
+    chaosSource: chaosRecord.source || null,
     timestamp: toIsoString(metrics.timestamp || serviceData.lastCheck || healthData.timestamp || new Date()),
     lastCheck: toIsoString(serviceData.lastCheck),
     containerId: containerInfo.id ? String(containerInfo.id).slice(0, 12) : null,
-    containerName: containerInfo.name || null
+    containerName: containerInfo.name || null,
+    chaosUpdatedAt: chaosRecord.lastUpdatedAt || null
   };
 }
 
@@ -237,6 +260,9 @@ export function getDashboardSnapshot() {
     healingMode: store.recoveryMode,
     aiModel: store.aiModel,
     serviceNames: SERVICE_NAMES,
+    chaosState: Object.fromEntries(
+      SERVICE_NAMES.map((serviceName) => [serviceName, store.chaosState.get(serviceName)])
+    ),
     timestamp: new Date().toISOString()
   };
 }

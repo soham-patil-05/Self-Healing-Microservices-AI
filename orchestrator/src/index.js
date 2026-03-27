@@ -5,6 +5,7 @@ import apiRoutes from './api/routes.js';
 import { initWebSocket } from './api/websocket.js';
 import { startMonitoring } from './monitor/metricsCollector.js';
 import { startLogCollection } from './monitor/logCollector.js';
+import { startChaosController } from './chaos/controller.js';
 
 dotenv.config();
 
@@ -27,4 +28,5 @@ server.listen(PORT, () => {
 
   startMonitoring();
   startLogCollection();
+  startChaosController();
 });

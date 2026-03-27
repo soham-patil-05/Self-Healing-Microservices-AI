@@ -1,6 +1,7 @@
 import { store, pushEvent } from '../store.js';
 import { resolveIncident } from '../detector/anomalyDetector.js';
 import { broadcastDashboardSnapshot } from '../api/websocket.js';
+import { clearChaosForService, getChaosRecord } from '../chaos/controller.js';
 import restartModule from './actions/restart.js';
 import rollbackModule from './actions/rollback.js';
 import scaleModule from './actions/scale.js';
@@ -68,6 +69,14 @@ export async function applyRecoveryAction(incidentId, force = false) {
     }
 
     const result = await handler(incident);
+    const chaosRecord = getChaosRecord(incident.serviceName);
+
+    if (chaosRecord.currentMode !== 'NONE' || chaosRecord.pendingMode !== 'NONE' || chaosRecord.locked) {
+      const reconcileResult = await clearChaosForService(incident.serviceName, 'apply-recovery');
+      if (!reconcileResult.success) {
+        throw new Error(reconcileResult.error || `Failed to clear chaos mode for ${incident.serviceName}`);
+      }
+    }
 
     resolveIncident(incidentId, {
       action,
