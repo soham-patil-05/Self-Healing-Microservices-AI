@@ -1,0 +1,67 @@
+version: "3.9"
+
+# Internal network so containers can talk to each other if needed
+networks:
+  healing-net:
+    driver: bridge
+
+services:
+
+  payment-service:
+    build: ./services/payment-service
+    container_name: payment-service
+    networks:
+      - healing-net
+    ports:
+      - "3001:3001"
+    environment:
+      - SERVICE_NAME=payment-service
+      - PORT=3001
+      - CHAOS_MODE=NONE
+    labels:
+      - "self-healing.monitor=true"
+
+  auth-service:
+    build: ./services/auth-service
+    container_name: auth-service
+    networks:
+      - healing-net
+    ports:
+      - "3002:3002"
+    environment:
+      - SERVICE_NAME=auth-service
+      - PORT=3002
+      - CHAOS_MODE=NONE
+    labels:
+      - "self-healing.monitor=true"
+
+  inventory-service:
+    build: ./services/inventory-service
+    container_name: inventory-service
+    networks:
+      - healing-net
+    ports:
+      - "3003:3003"
+    environment:
+      - SERVICE_NAME=inventory-service
+      - PORT=3003
+      - CHAOS_MODE=NONE
+    labels:
+      - "self-healing.monitor=true"
+
+  notification-service:
+    build: ./services/notification-service
+    container_name: notification-service
+    networks:
+      - healing-net
+    ports:
+      - "3004:3004"
+    environment:
+      - SERVICE_NAME=notification-service
+      - PORT=3004
+      - CHAOS_MODE=NONE
+    labels:
+      - "self-healing.monitor=true"
+
+# NOTE: orchestrator and frontend are NOT here.
+# They run natively on the host with `node` and `npm run dev`.
