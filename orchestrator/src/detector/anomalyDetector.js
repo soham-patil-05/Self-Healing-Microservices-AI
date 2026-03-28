@@ -10,6 +10,7 @@ import { getRecentErrors, getLogContext } from '../monitor/logCollector.js';
 import { analyzeIncident } from '../ai/analyzer.js';
 import { broadcastDashboardSnapshot } from '../api/websocket.js';
 import { registerIncidentForService, releaseIncidentForService } from '../chaos/controller.js';
+import { logAi } from '../ai/logger.js';
 
 const activeIncidents = new Map();
 
@@ -19,6 +20,23 @@ function generateIncidentId() {
 
 function hasActiveIncident(serviceName) {
   return activeIncidents.has(serviceName);
+}
+
+function detectLogBurstFailures(serviceName) {
+  const recentErrors = getRecentErrors(serviceName, 1);
+
+  if (recentErrors.length < 3) {
+    return [];
+  }
+
+  return [{
+    type: 'ERROR_BURST',
+    severity: recentErrors.length >= 5 ? 'CRITICAL' : 'HIGH',
+    message: `${recentErrors.length} error logs detected in the last 60 seconds`,
+    metrics: {
+      recentErrorCount: recentErrors.length
+    }
+  }];
 }
 
 async function maybeAutoApplyRecovery(incidentId) {
@@ -41,24 +59,97 @@ export function detectAnomalies() {
       continue;
     }
 
-    const failures = analyzeMetrics(serviceName, serviceData.metrics, serviceData.status);
+    const metricFailures = analyzeMetrics(serviceName, serviceData.metrics, serviceData.status);
+    const logBurstFailures = detectLogBurstFailures(serviceName);
+    const failures = [...metricFailures];
+
+    for (const failure of logBurstFailures) {
+      if (!failures.some((existing) => existing.type === failure.type)) {
+        failures.push(failure);
+      }
+    }
+
     if (failures.length > 0) {
       createIncident(serviceName, serviceData, failures);
     }
   }
 }
 
-function createIncident(serviceName, serviceData, failures) {
-  const incidentId = generateIncidentId();
-  const severity = calculateSeverity(failures);
-  const needsAI = requiresAIAnalysis(failures);
+function createAlert(type, incident) {
+  const alert = {
+    id: `alert-${Date.now()}`,
+    type,
+    incidentId: incident.id,
+    serviceName: incident.serviceName,
+    severity: incident.severity,
+    message: incident.failureSummary,
+    timestamp: new Date()
+  };
 
+  store.alerts.unshift(alert);
+  if (store.alerts.length > 100) {
+    store.alerts.pop();
+  }
+}
+
+function startIncidentWorkflow(incident) {
+  const needsAI = requiresAIAnalysis(incident.failures);
+
+  pushEvent('DETECTION', incident.failureSummary, incident.serviceName, {
+    incidentId: incident.id,
+    severity: incident.severity
+  });
+
+  if (needsAI) {
+    incident.status = 'ANALYZING';
+    store.incidents.set(incident.id, incident);
+    pushEvent('AI', `Analyzing ${incident.serviceName} with ${store.aiModel}`, incident.serviceName, {
+      incidentId: incident.id
+    });
+    broadcastDashboardSnapshot('incident-analyzing');
+    logAi('INCIDENT_WORKFLOW', 'Starting AI analysis for incident', {
+      incidentId: incident.id,
+      service: incident.serviceName,
+      severity: incident.severity
+    });
+
+    analyzeIncident(incident.id).catch((error) => {
+      console.error('AI analysis error:', error.message);
+    });
+  } else {
+    const fallbackAction = getFallbackAction(incident.failures[0].type);
+
+    incident.recommendedAction = {
+      action: fallbackAction,
+      source: 'RULE_ENGINE',
+      confidence: 'HIGH',
+      reason: `Clear-cut failure type: ${incident.failures[0].type}`
+    };
+    incident.status = 'AWAITING_ACTION';
+    store.incidents.set(incident.id, incident);
+
+    pushEvent('AI', `Recommended ${fallbackAction} for ${incident.serviceName}`, incident.serviceName, {
+      incidentId: incident.id,
+      action: fallbackAction,
+      source: 'RULE_ENGINE'
+    });
+    broadcastDashboardSnapshot('incident-awaiting-action');
+    logAi('INCIDENT_WORKFLOW', 'Applied rule-engine recommendation', {
+      incidentId: incident.id,
+      service: incident.serviceName,
+      action: fallbackAction
+    });
+
+  }
+}
+
+function createIncident(serviceName, serviceData, failures) {
   const incident = {
-    id: incidentId,
+    id: generateIncidentId(),
     serviceName,
     detectedAt: new Date(),
     status: 'DETECTED',
-    severity,
+    severity: calculateSeverity(failures),
     failures,
     failureSummary: formatFailureSummary(failures),
     metrics: serviceData.metrics,
@@ -71,59 +162,16 @@ function createIncident(serviceName, serviceData, failures) {
     resolution: null
   };
 
-  store.incidents.set(incidentId, incident);
-  activeIncidents.set(serviceName, incidentId);
-  registerIncidentForService(serviceName, incidentId);
-
-  const alert = {
-    id: `alert-${Date.now()}`,
-    type: 'INCIDENT_CREATED',
-    incidentId,
-    serviceName,
-    severity,
-    message: incident.failureSummary,
-    timestamp: new Date()
-  };
-
-  store.alerts.unshift(alert);
-  if (store.alerts.length > 100) {
-    store.alerts.pop();
-  }
-
-  pushEvent('DETECTION', incident.failureSummary, serviceName, { incidentId, severity });
-
-  if (needsAI) {
-    incident.status = 'ANALYZING';
-    store.incidents.set(incidentId, incident);
-    pushEvent('AI', `Analyzing ${serviceName} with ${store.aiModel}`, serviceName, { incidentId });
-    broadcastDashboardSnapshot('incident-analyzing');
-
-    analyzeIncident(incidentId).catch((error) => {
-      console.error('AI analysis error:', error.message);
-    });
-  } else {
-    const fallbackAction = getFallbackAction(failures[0].type);
-
-    incident.recommendedAction = {
-      action: fallbackAction,
-      source: 'RULE_ENGINE',
-      confidence: 'HIGH',
-      reason: `Clear-cut failure type: ${failures[0].type}`
-    };
-    incident.status = 'AWAITING_ACTION';
-    store.incidents.set(incidentId, incident);
-
-    pushEvent('AI', `Recommended ${fallbackAction} for ${serviceName}`, serviceName, {
-      incidentId,
-      action: fallbackAction,
-      source: 'RULE_ENGINE'
-    });
-    broadcastDashboardSnapshot('incident-awaiting-action');
-
-    maybeAutoApplyRecovery(incidentId).catch((error) => {
-      console.error('Auto recovery failed:', error.message);
-    });
-  }
+  store.incidents.set(incident.id, incident);
+  activeIncidents.set(serviceName, incident.id);
+  registerIncidentForService(serviceName, incident.id);
+  createAlert('INCIDENT_CREATED', incident);
+  logAi('INCIDENT_CREATE', 'Created active incident', {
+    incidentId: incident.id,
+    service: serviceName,
+    severity: incident.severity
+  });
+  startIncidentWorkflow(incident);
 
   return incident;
 }

@@ -31,10 +31,30 @@ async function getLiveServiceLogs(serviceName, limit) {
   try {
     const response = await axios.get(`http://localhost:${port}/logs`, { timeout: 3000 });
     const logs = Array.isArray(response.data?.logs) ? response.data.logs : [];
-    return logs.slice(-limit).reverse();
+    return logs.slice(-limit).reverse().map((log) => ({
+      serviceName,
+      ...log
+    }));
   } catch (error) {
     return [];
   }
+}
+
+function mergeLogs(bufferedLogs, liveLogs, limit, level = null) {
+  const merged = [...bufferedLogs, ...liveLogs];
+  const deduped = new Map();
+
+  for (const log of merged) {
+    const key = [log.timestamp, log.level, log.message].join('::');
+    if (!deduped.has(key)) {
+      deduped.set(key, log);
+    }
+  }
+
+  return Array.from(deduped.values())
+    .filter((log) => !level || log.level === level)
+    .sort((left, right) => new Date(right.timestamp) - new Date(left.timestamp))
+    .slice(0, limit);
 }
 
 router.get('/dashboard', (req, res) => {
@@ -127,10 +147,9 @@ router.get('/logs/:service', async (req, res) => {
   const limit = parseInt(req.query.limit, 10) || 50;
   const level = req.query.level || null;
 
-  let logs = getServiceLogs(service, limit, level);
-  if (logs.length === 0) {
-    logs = await getLiveServiceLogs(service, limit);
-  }
+  const bufferedLogs = getServiceLogs(service, limit, level);
+  const liveLogs = await getLiveServiceLogs(service, limit);
+  const logs = mergeLogs(bufferedLogs, liveLogs, limit, level);
 
   return res.json({
     service,

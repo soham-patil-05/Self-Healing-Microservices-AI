@@ -1,4 +1,6 @@
 import dotenv from 'dotenv';
+import { getProviderSnapshot } from './ai/providers/registry.js';
+import { getStatusMap as getProviderHealthStatus } from './ai/router/providerHealth.js';
 
 dotenv.config();
 
@@ -23,11 +25,15 @@ function createInitialService(name) {
 
 export const store = {
   services: Object.fromEntries(SERVICE_NAMES.map((name) => [name, createInitialService(name)])),
+  metricHistory: new Map(SERVICE_NAMES.map((name) => [name, []])),
   incidents: new Map(),
   recoveryLog: [],
   alerts: [],
   logBuffer: [],
   events: [],
+  llmCalls: [],
+  agentRuns: new Map(),
+  auditLog: [],
   chaosState: new Map(
     SERVICE_NAMES.map((serviceName) => [
       serviceName,
@@ -46,7 +52,7 @@ export const store = {
     ])
   ),
   recoveryMode: process.env.RECOVERY_MODE || 'SUGGEST',
-  aiModel: process.env.AI_MODEL || 'gemini-2.5-flash'
+  aiModel: process.env.AI_ROUTING_LABEL || 'multi-llm-router'
 };
 
 function toIsoString(value) {
@@ -86,6 +92,55 @@ export function pushEvent(type, message, service = null, metadata = {}) {
   }
 
   return event;
+}
+
+export function recordMetricHistory(serviceName, point) {
+  const current = store.metricHistory.get(serviceName) || [];
+  const next = [...current.slice(-119), point];
+  store.metricHistory.set(serviceName, next);
+  return next;
+}
+
+export function getMetricHistoryWindow(serviceName, windowSeconds = 60) {
+  const cutoff = Date.now() - (windowSeconds * 1000);
+  return (store.metricHistory.get(serviceName) || []).filter(
+    (point) => new Date(point.timestamp).getTime() >= cutoff
+  );
+}
+
+export function recordLLMCall(entry) {
+  const normalizedEntry = {
+    id: `llm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date().toISOString(),
+    ...entry
+  };
+
+  store.llmCalls.unshift(normalizedEntry);
+  if (store.llmCalls.length > 50) {
+    store.llmCalls.pop();
+  }
+
+  return normalizedEntry;
+}
+
+export function upsertAgentRun(agentRun) {
+  store.agentRuns.set(agentRun.incidentId, agentRun);
+  return agentRun;
+}
+
+export function appendAuditLog(entry) {
+  const normalizedEntry = {
+    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date().toISOString(),
+    ...entry
+  };
+
+  store.auditLog.unshift(normalizedEntry);
+  if (store.auditLog.length > 100) {
+    store.auditLog.pop();
+  }
+
+  return normalizedEntry;
 }
 
 export function normalizeService(serviceName, serviceData = {}) {
@@ -176,7 +231,13 @@ export function normalizeAnalysis(incident) {
     prompt: aiAnalysis.prompt || null,
     timestamp: toIsoString(aiAnalysis.timestamp || incident.detectedAt),
     analysisTime: asNumber(aiAnalysis.analysisTime),
-    source: incident.recommendedAction?.source || 'AI'
+    source: incident.recommendedAction?.source || 'AI',
+    routingMeta: aiAnalysis.routingMeta || null,
+    usedConsensus: Boolean(aiAnalysis.usedConsensus),
+    agreementPercent: asNumber(aiAnalysis.agreementPercent, null),
+    individualResponses: aiAnalysis.individualResponses || [],
+    investigationSteps: aiAnalysis.investigationSteps || [],
+    recoveryVerified: aiAnalysis.recoveryVerified ?? null
   };
 }
 
@@ -246,6 +307,9 @@ export function getNormalizedIncidents() {
 
 export function getDashboardSnapshot() {
   const incidents = getNormalizedIncidents();
+  const agentRuns = Array.from(store.agentRuns.values()).sort(
+    (left, right) => new Date(right.startedAt) - new Date(left.startedAt)
+  );
 
   return {
     services: getNormalizedServices(),
@@ -263,6 +327,11 @@ export function getDashboardSnapshot() {
     chaosState: Object.fromEntries(
       SERVICE_NAMES.map((serviceName) => [serviceName, store.chaosState.get(serviceName)])
     ),
+    providerStats: getProviderHealthStatus(),
+    providerRegistry: getProviderSnapshot(),
+    recentLlmCalls: store.llmCalls,
+    agentRuns,
+    auditLog: store.auditLog,
     timestamp: new Date().toISOString()
   };
 }

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyFix as applyFixRequest,
   fetchDashboard,
@@ -17,6 +17,10 @@ const DEFAULT_SERVICE_NAMES = [
   'inventory-service',
   'notification-service'
 ];
+
+const DASHBOARD_POLL_INTERVAL_MS = 5000;
+const DASHBOARD_RECONCILE_INTERVAL_MS = 15000;
+const LIVE_LOG_LIMIT = 50;
 
 function createEmptyService(serviceName) {
   return {
@@ -45,6 +49,11 @@ function createEmptySnapshot() {
     alerts: [],
     events: [],
     analyses: [],
+    providerStats: {},
+    providerRegistry: {},
+    recentLlmCalls: [],
+    agentRuns: [],
+    auditLog: [],
     healingMode: 'SUGGEST',
     aiModel: null,
     serviceNames: DEFAULT_SERVICE_NAMES,
@@ -81,6 +90,26 @@ export function SystemProvider({ children }) {
   const [logsByService, setLogsByService] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const logsByServiceRef = useRef({});
+
+  useEffect(() => {
+    logsByServiceRef.current = logsByService;
+  }, [logsByService]);
+
+  const mergeLogs = useCallback((currentLogs = [], incomingLogs = [], limit = LIVE_LOG_LIMIT) => {
+    const deduped = new Map();
+
+    [...incomingLogs, ...currentLogs].forEach((log) => {
+      const key = [log.serviceName || '', log.timestamp, log.level, log.message].join('::');
+      if (!deduped.has(key)) {
+        deduped.set(key, log);
+      }
+    });
+
+    return Array.from(deduped.values())
+      .sort((left, right) => new Date(right.timestamp) - new Date(left.timestamp))
+      .slice(0, limit);
+  }, []);
 
   const applySnapshot = useCallback((nextSnapshot) => {
     const merged = {
@@ -169,10 +198,29 @@ export function SystemProvider({ children }) {
   const handleSocketMessage = useCallback((message) => {
     if (message.type === 'dashboard-snapshot' && message.data) {
       applySnapshot(message.data);
+      return;
     }
-  }, [applySnapshot]);
+
+    if (message.type === 'service-log' && message.data?.serviceName) {
+      const serviceName = message.data.serviceName;
+      setLogsByService((previous) => ({
+        ...previous,
+        [serviceName]: mergeLogs(previous[serviceName], [message.data])
+      }));
+    }
+  }, [applySnapshot, mergeLogs]);
 
   const { connected: wsConnected } = useWebSocket(handleSocketMessage);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      refreshDashboard({ silent: true });
+    }, wsConnected ? DASHBOARD_RECONCILE_INTERVAL_MS : DASHBOARD_POLL_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [refreshDashboard, wsConnected]);
 
   const injectFailure = useCallback(async (serviceName, failureType) => {
     try {
@@ -213,21 +261,28 @@ export function SystemProvider({ children }) {
 
   const loadServiceLogs = useCallback(async (serviceName, options = {}) => {
     const { force = false, limit = 20 } = options;
+    const cachedLogs = logsByServiceRef.current[serviceName];
 
-    if (!force && logsByService[serviceName]?.length) {
-      return logsByService[serviceName];
+    if (!force && cachedLogs?.length) {
+      return cachedLogs;
     }
 
     try {
       const response = await fetchServiceLogs(serviceName, limit);
       const logs = response.logs || [];
-      setLogsByService((previous) => ({ ...previous, [serviceName]: logs }));
-      return logs;
+      let mergedLogs = logs;
+
+      setLogsByService((previous) => {
+        mergedLogs = mergeLogs(previous[serviceName], logs, Math.max(limit, LIVE_LOG_LIMIT));
+        return { ...previous, [serviceName]: mergedLogs };
+      });
+
+      return mergedLogs;
     } catch (requestError) {
       setError(requestError.message);
       return [];
     }
-  }, [logsByService]);
+  }, [mergeLogs]);
 
   const value = useMemo(() => ({
     services: snapshot.services,
@@ -236,6 +291,11 @@ export function SystemProvider({ children }) {
     alerts: snapshot.alerts,
     events: snapshot.events,
     analyses: snapshot.analyses,
+    providerStats: snapshot.providerStats,
+    providerRegistry: snapshot.providerRegistry,
+    recentLlmCalls: snapshot.recentLlmCalls,
+    agentRuns: snapshot.agentRuns,
+    auditLog: snapshot.auditLog,
     healingMode: snapshot.healingMode,
     setHealingMode,
     latencyHistory,

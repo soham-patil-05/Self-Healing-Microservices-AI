@@ -94,10 +94,7 @@ export function analyzeMetrics(serviceName, metrics, healthStatus) {
  * Some failures are clear-cut (crash → restart), others need AI insight
  */
 export function requiresAIAnalysis(failures) {
-  // Always use AI for these types
-  const aiRequiredTypes = ['HIGH_ERROR_RATE', 'HIGH_LATENCY'];
-
-  return failures.some((f) => aiRequiredTypes.includes(f.type));
+  return failures.length > 0;
 }
 
 /**
@@ -109,6 +106,7 @@ export function getFallbackAction(failureType) {
     CRASH: 'RESTART',
     HIGH_ERROR_RATE: 'ALERT_ONLY',
     HIGH_LATENCY: 'SCALE_UP',
+    ERROR_BURST: 'ALERT_ONLY',
     CPU_SPIKE: 'SCALE_UP',
     MEMORY_PRESSURE: 'RESTART'
   };

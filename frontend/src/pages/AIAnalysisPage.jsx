@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { Brain, CheckCircle, Zap } from 'lucide-react';
 import { useSystem } from '../context/SystemContext.jsx';
 import PageTransition from '../components/ui/PageTransition.jsx';
+import LLMProviderStatus from '../components/LLMProviderStatus.jsx';
+import AgentTrace from '../components/AgentTrace.jsx';
 
 const CONFIDENCE_COLOR = {
   HIGH: { bg: '#f0fdf4', text: '#10b981' },
@@ -10,11 +12,22 @@ const CONFIDENCE_COLOR = {
 };
 
 export default function AIAnalysisPage() {
-  const { analyses, recoveries, incidents, aiModel, applyFix } = useSystem();
+  const {
+    analyses,
+    recoveries,
+    incidents,
+    aiModel,
+    applyFix,
+    providerStats,
+    providerRegistry,
+    recentLlmCalls,
+    agentRuns
+  } = useSystem();
   const [selectedId, setSelectedId] = useState(null);
 
   const selected = analyses.find((analysis) => analysis.id === selectedId) || analyses[0];
   const selectedIncident = incidents.find((incident) => incident.id === selected?.incidentId);
+  const selectedAgentRun = agentRuns.find((run) => run.incidentId === selected?.incidentId);
 
   return (
     <PageTransition>
@@ -86,18 +99,27 @@ export default function AIAnalysisPage() {
             })}
           </div>
 
-          <div className="col-span-2 sticky top-0">
+          <div className="col-span-2 sticky top-0 space-y-4">
+            <LLMProviderStatus
+              providerStats={providerStats}
+              providerRegistry={providerRegistry}
+              recentCalls={recentLlmCalls}
+            />
+
             {!selected ? (
               <div className="bg-white border border-[#e5e7eb] rounded-[10px] p-6 text-center">
                 <p className="font-mono text-[13px] text-[#9ca3af]">Select an analysis to view details</p>
               </div>
             ) : (
-              <AnalysisDetail
-                analysis={selected}
-                incident={selectedIncident}
-                recovery={recoveries.find((entry) => entry.incidentId === selected.incidentId)}
-                onApplyFix={applyFix}
-              />
+              <>
+                <AnalysisDetail
+                  analysis={selected}
+                  incident={selectedIncident}
+                  recovery={recoveries.find((entry) => entry.incidentId === selected.incidentId)}
+                  onApplyFix={applyFix}
+                />
+                <AgentTrace agentRun={selectedAgentRun} />
+              </>
             )}
           </div>
         </div>
@@ -113,7 +135,11 @@ function AnalysisDetail({ analysis, incident, recovery, onApplyFix }) {
     recommendedAction: analysis.recommendedAction,
     actionReason: analysis.actionReason,
     confidence: analysis.confidence,
-    humanSummary: analysis.humanSummary
+    humanSummary: analysis.humanSummary,
+    routingMeta: analysis.routingMeta,
+    usedConsensus: analysis.usedConsensus,
+    agreementPercent: analysis.agreementPercent,
+    recoveryVerified: analysis.recoveryVerified
   };
 
   return (
@@ -145,7 +171,18 @@ function AnalysisDetail({ analysis, incident, recovery, onApplyFix }) {
           <span className="font-mono text-[10px] px-2 py-0.5 rounded-full" style={{ backgroundColor: confColor.bg, color: confColor.text }}>
             {analysis.confidence} confidence
           </span>
+          {analysis.routingMeta?.selectedProvider && (
+            <span className="font-mono text-[10px] text-[#9ca3af]">
+              {analysis.routingMeta.selectedProvider}/{analysis.routingMeta.selectedModel}
+            </span>
+          )}
         </div>
+
+        {analysis.usedConsensus && (
+          <p className="mt-3 font-mono text-[11px] text-[#9ca3af]">
+            Consensus mode enabled · agreement {analysis.agreementPercent || 0}%
+          </p>
+        )}
 
         {incident?.status === 'AWAITING_RECOVERY' && (
           <button

@@ -65,6 +65,30 @@ function getVisColor(visStatus) {
   return VIS_COLORS[visStatus] || VIS_COLORS.HEALTHY;
 }
 
+function formatPercent(value, decimals = 0) {
+  const numericValue = Number(value || 0);
+
+  if (numericValue > 0 && numericValue < 1) {
+    return `${numericValue.toFixed(2)}%`;
+  }
+
+  if (numericValue < 10) {
+    return `${numericValue.toFixed(Math.max(decimals, 1))}%`;
+  }
+
+  return `${numericValue.toFixed(decimals)}%`;
+}
+
+function formatLatency(value) {
+  const numericValue = Number(value || 0);
+
+  if (numericValue > 0 && numericValue < 10) {
+    return `${numericValue.toFixed(1)}ms`;
+  }
+
+  return `${numericValue.toFixed(0)}ms`;
+}
+
 /* ─── Service Node ─── */
 function ServiceNode({ data, isSelected, onSelect }) {
   const [hovered, setHovered] = useState(false);
@@ -199,7 +223,7 @@ function ServiceNode({ data, isSelected, onSelect }) {
               }} />
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#64748b', whiteSpace: 'nowrap' }}>ERR</span>
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 700, color: data.metrics.err > 5 ? '#ef4444' : '#0f172a', whiteSpace: 'nowrap' }}>
-                {data.metrics.err.toFixed(2)}%
+                {formatPercent(data.metrics.err, 2)}
               </span>
             </div>
           </Html>
@@ -214,7 +238,7 @@ function ServiceNode({ data, isSelected, onSelect }) {
               }} />
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#64748b', whiteSpace: 'nowrap' }}>LAT</span>
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 700, color: data.metrics.lat > 500 ? '#ef4444' : '#0f172a', whiteSpace: 'nowrap' }}>
-                {data.metrics.lat.toFixed(0)}ms
+                {formatLatency(data.metrics.lat)}
               </span>
             </div>
           </Html>
@@ -229,7 +253,7 @@ function ServiceNode({ data, isSelected, onSelect }) {
               }} />
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 10, color: '#64748b', whiteSpace: 'nowrap' }}>CPU</span>
               <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 12, fontWeight: 700, color: data.metrics.cpu > 80 ? '#ef4444' : '#0f172a', whiteSpace: 'nowrap' }}>
-                {data.metrics.cpu.toFixed(0)}%
+                {formatPercent(data.metrics.cpu)}
               </span>
             </div>
           </Html>
@@ -311,7 +335,7 @@ function Scene({ serviceNodes, selectedNode, onSelectNode }) {
 
       {serviceNodes.map(service => (
         <ServiceNode
-          key={service.id}
+          key={service.renderKey}
           data={service}
           isSelected={selectedNode?.id === service.id}
           onSelect={onSelectNode}
@@ -320,7 +344,7 @@ function Scene({ serviceNodes, selectedNode, onSelectNode }) {
 
       {orchestrator && serviceNodes.filter(s => s.id !== 'orchestrator').map(service => (
         <ServiceConnection
-          key={`conn-${service.id}`}
+          key={`conn-${service.renderKey}`}
           start={orchestrator.position}
           end={service.position}
           visStatus={service.visStatus}
@@ -460,19 +484,19 @@ function Topology2D({ serviceNodes }) {
                   <div className="flex justify-between gap-4">
                     <span>ERR</span>
                     <span className={service.metrics.err > 5 ? 'text-[#ef4444] font-bold' : 'text-[#374151] font-medium'}>
-                      {service.metrics.err.toFixed(2)}%
+                      {formatPercent(service.metrics.err, 2)}
                     </span>
                   </div>
                   <div className="flex justify-between gap-4">
                     <span>LAT</span>
                     <span className={service.metrics.lat > 500 ? 'text-[#ef4444] font-bold' : 'text-[#374151] font-medium'}>
-                      {service.metrics.lat.toFixed(0)}ms
+                      {formatLatency(service.metrics.lat)}
                     </span>
                   </div>
                   <div className="flex justify-between gap-4">
                     <span>CPU</span>
                     <span className={service.metrics.cpu > 80 ? 'text-[#ef4444] font-bold' : 'text-[#374151] font-medium'}>
-                      {service.metrics.cpu.toFixed(0)}%
+                      {formatPercent(service.metrics.cpu)}
                     </span>
                   </div>
                 </div>
@@ -487,13 +511,14 @@ function Topology2D({ serviceNodes }) {
 
 /* ─── Main Export ─── */
 export default function ServiceMesh3D() {
-  const { services, incidents, SERVICE_NAMES } = useSystem();
+  const { services, incidents, SERVICE_NAMES, lastUpdated } = useSystem();
   const [viewMode, setViewMode] = useState('3D');
-  const [selectedNode, setSelectedNode] = useState(null);
+  const [selectedNodeId, setSelectedNodeId] = useState(null);
 
   const serviceNodes = useMemo(() => {
     const nodes = [{
       id: 'orchestrator',
+      renderKey: `orchestrator-${lastUpdated || 'live'}`,
       name: 'Orchestrator',
       status: 'HEALTHY',
       visStatus: 'HEALTHY',
@@ -508,11 +533,13 @@ export default function ServiceMesh3D() {
       const visStatus = getVisualStatus(svc.status, incidents, name);
       nodes.push({
         id: name,
+        renderKey: `${name}-${svc.timestamp || lastUpdated || 'live'}`,
         name: SERVICE_LABELS[name] || name,
         status: svc.status,
         visStatus,
         position: SERVICE_POSITIONS[name] || [0, 0, 0],
         isCenter: false,
+        updatedAt: svc.timestamp || lastUpdated || null,
         metrics: {
           err: svc.errorRate,
           lat: svc.responseTime,
@@ -522,13 +549,18 @@ export default function ServiceMesh3D() {
     });
 
     return nodes;
-  }, [services, incidents, SERVICE_NAMES]);
+  }, [services, incidents, SERVICE_NAMES, lastUpdated]);
+
+  const selectedNode = useMemo(
+    () => (selectedNodeId ? serviceNodes.find((node) => node.id === selectedNodeId) || null : null),
+    [selectedNodeId, serviceNodes]
+  );
 
   const handleNodeSelect = useCallback((data) => {
-    setSelectedNode(prev => prev?.id === data.id ? null : data);
+    setSelectedNodeId((previous) => (previous === data.id ? null : data.id));
   }, []);
 
-  const handleReset = useCallback(() => setSelectedNode(null), []);
+  const handleReset = useCallback(() => setSelectedNodeId(null), []);
 
   return (
     <div className="bg-white border border-[#e5e7eb] rounded-[12px] p-0 relative overflow-hidden w-full shadow-sm" style={{ height: 540 }}>
@@ -542,19 +574,24 @@ export default function ServiceMesh3D() {
             ? selectedNode ? `FOCUSED: ${selectedNode.name.toUpperCase()}` : 'CLICK NODE TO ZOOM · HOVER FOR METRICS'
             : '2D ORTHOGRAPHIC MAP · LIVE'}
         </p>
+        {lastUpdated && (
+          <p className="font-mono text-[9px] text-[#cbd5e1] mt-1">
+            SYNC {new Date(lastUpdated).toLocaleTimeString('en-US', { hour12: false })}
+          </p>
+        )}
       </div>
 
       {/* Toggle + Legend */}
       <div className="absolute top-0 right-0 z-20 p-5 flex flex-col items-end gap-2">
         <div className="flex bg-white/80 backdrop-blur-sm border border-[#e5e7eb] rounded-lg p-1 shadow-sm pointer-events-auto">
           <button
-            onClick={() => { setViewMode('2D'); setSelectedNode(null); }}
+            onClick={() => { setViewMode('2D'); setSelectedNodeId(null); }}
             className={`px-3 py-1 text-[9px] font-bold tracking-wider rounded-md transition-all border-none cursor-pointer ${
               viewMode === '2D' ? 'bg-[#0f0f0f] text-white' : 'bg-transparent text-[#9ca3af] hover:text-[#0f0f0f]'
             }`}
           >2D MAP</button>
           <button
-            onClick={() => { setViewMode('3D'); setSelectedNode(null); }}
+            onClick={() => { setViewMode('3D'); setSelectedNodeId(null); }}
             className={`px-3 py-1 text-[9px] font-bold tracking-wider rounded-md transition-all border-none cursor-pointer ${
               viewMode === '3D' ? 'bg-[#0f0f0f] text-white' : 'bg-transparent text-[#9ca3af] hover:text-[#0f0f0f]'
             }`}

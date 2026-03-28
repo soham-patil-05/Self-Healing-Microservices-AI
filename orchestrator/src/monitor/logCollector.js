@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import { Kafka } from 'kafkajs';
 import { store, pushEvent } from '../store.js';
-import { broadcastDashboardSnapshot } from '../api/websocket.js';
+import { broadcast, broadcastDashboardSnapshot } from '../api/websocket.js';
 
 dotenv.config();
 
@@ -16,20 +16,27 @@ const consumer = kafka.consumer({
 
 const LOG_BUFFER_SIZE = 1000;
 
+function normalizeLogEntry(logEntry, message) {
+  return {
+    ...logEntry,
+    kafkaTimestamp: new Date(parseInt(message.timestamp, 10)).toISOString(),
+    offset: message.offset,
+    partition: message.partition
+  };
+}
+
 function processLogMessage(message) {
   try {
     const logEntry = JSON.parse(message.value.toString());
+    const normalizedEntry = normalizeLogEntry(logEntry, message);
 
-    store.logBuffer.push({
-      ...logEntry,
-      kafkaTimestamp: new Date(parseInt(message.timestamp, 10)),
-      offset: message.offset,
-      partition: message.partition
-    });
+    store.logBuffer.push(normalizedEntry);
 
     if (store.logBuffer.length > LOG_BUFFER_SIZE) {
       store.logBuffer.shift();
     }
+
+    broadcast('service-log', normalizedEntry, 'log-received');
 
     if (logEntry.level === 'ERROR') {
       const alert = {
@@ -48,6 +55,14 @@ function processLogMessage(message) {
 
       pushEvent('ALERT', logEntry.message, logEntry.serviceName, logEntry.metadata || {});
       broadcastDashboardSnapshot('error-log-received');
+
+      import('../detector/anomalyDetector.js')
+        .then(({ detectAnomalies }) => {
+          detectAnomalies();
+        })
+        .catch((error) => {
+          console.error('Error triggering anomaly detection from log stream:', error.message);
+        });
     }
   } catch (error) {
     console.error('Error processing log message:', error.message);

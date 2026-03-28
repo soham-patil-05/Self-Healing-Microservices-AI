@@ -1,6 +1,6 @@
 import axios from 'axios';
 import dotenv from 'dotenv';
-import { store } from '../store.js';
+import { store, recordMetricHistory } from '../store.js';
 import { listServiceContainers, getContainerStats } from './dockerClient.js';
 import { detectAnomalies } from '../detector/anomalyDetector.js';
 import { broadcastDashboardSnapshot } from '../api/websocket.js';
@@ -73,6 +73,17 @@ async function pollAllServices() {
       containerInfo,
       containerStats
     };
+
+    recordMetricHistory(serviceName, {
+      timestamp: health.timestamp.toISOString(),
+      status: health.status,
+      errorRate: metrics.success ? Number(metrics.metrics?.errorRate || 0) : 0,
+      responseTime: metrics.success ? Number(metrics.metrics?.avgLatency || 0) : 0,
+      cpuPercent: Number(containerStats?.cpuPercent ?? metrics.metrics?.cpuPercent ?? 0),
+      memoryPercent: Number(containerStats?.memoryPercent ?? metrics.metrics?.memoryPercent ?? 0),
+      requestCount: metrics.success ? Number(metrics.metrics?.requestCount || 0) : 0,
+      errorCount: metrics.success ? Number(metrics.metrics?.errorCount || 0) : 0
+    });
   }
 
   detectAnomalies();

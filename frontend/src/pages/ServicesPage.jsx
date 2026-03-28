@@ -62,7 +62,7 @@ export default function ServicesPage() {
           }
 
           const activeIncident = incidents.find(
-            (incident) => incident.serviceName === name && !['RESOLVED', 'RECOVERY_FAILED'].includes(incident.status)
+            (incident) => incident.serviceName === name && ['DETECTED', 'ANALYZING', 'AWAITING_RECOVERY', 'RECOVERING'].includes(incident.status)
           );
           const isExpanded = expandedRow === name;
           const statusColor = service.status === 'HEALTHY' ? '#10b981' : service.status === 'DEGRADED' ? '#f59e0b' : '#ef4444';
@@ -171,7 +171,15 @@ function MetricCell({ value, pct, warn }) {
 
 function ExpandedDetail({ service, activeIncident, history, logs, onLoadLogs }) {
   useEffect(() => {
-    onLoadLogs(service.serviceName);
+    onLoadLogs(service.serviceName, { force: true, limit: 50 });
+
+    const intervalId = window.setInterval(() => {
+      onLoadLogs(service.serviceName, { force: true, limit: 50 });
+    }, 2000);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
   }, [onLoadLogs, service.serviceName]);
 
   return (
